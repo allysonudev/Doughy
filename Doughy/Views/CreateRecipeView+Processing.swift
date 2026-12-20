@@ -29,8 +29,7 @@ extension CreateRecipeView {
         prefermentIngredientRows = [IngredientRow()]
         pendingNameChoices = []
         pendingUncertainIngredients = []
-        pendingConversions = []
-        activeConversion = nil
+        conversionReview = nil
         conversionSheetData = nil
         sourcePhotoImages = []
         sourceURL = draft.sourceURL
@@ -49,15 +48,9 @@ extension CreateRecipeView {
             .map { FlourRow(name: $0.name, value: $0.weightGrams) }
         flours = importedFlours.isEmpty ? [FlourRow()] : importedFlours
 
-        var importedIngredients = weightedIngredients
+        let importedIngredients = weightedIngredients
             .filter { !$0.isFlour }
             .map { IngredientRow(name: $0.name, value: $0.weightGrams) }
-
-        let resolvedLines = Set(draft.resolvedIngredients.map(\.originalLine))
-        let unresolvedRows = draft.ingredientLines
-            .filter { !resolvedLines.contains($0) && !draft.ignoredIngredientLines.contains($0) }
-            .map { IngredientRow(name: $0, value: nil) }
-        importedIngredients.append(contentsOf: unresolvedRows)
         ingredients = importedIngredients.isEmpty ? [IngredientRow()] : importedIngredients
 
         // `flours`/`ingredients` above hold only the main dough's *additional* amounts
@@ -94,7 +87,8 @@ extension CreateRecipeView {
         lastTotalPrefFlourWeight = totalPrefFlourWeight
         extraIngredients = []
         pendingConversions = []
-        for extra in draft.resolvedIngredients where extra.isExtra && extra.extraAmount > 0 {
+        for extra in draft.resolvedIngredients where extra.isExtra {
+            guard extra.extraAmount > 0 || extra.extraUnit == Ingredient.unmeasuredExtraUnit else { continue }
             if !ExtraIngredientConversion.canLearnGramConversion(for: extra.extraUnit)
                 || IngredientConversionStore.shared.isAlwaysExtra(name: extra.name, unit: extra.extraUnit) {
                 extraIngredients.append(ExtraIngredientRow(name: extra.name,
@@ -125,7 +119,6 @@ extension CreateRecipeView {
         #endif
 
         navPath = [.details]
-        scheduleNextScanPrompt(after: 0.4)
     }
 
     // MARK: - AI scan processing
@@ -246,7 +239,7 @@ extension CreateRecipeView {
 
         pendingNameChoices = []
         pendingUncertainIngredients = []
-        activeConversion = nil
+        conversionReview = nil
 
         flours = mainFlours.map {
             FlourRow(name: localizedIngredientName(for: $0), value: $0.weightGrams)
@@ -338,7 +331,7 @@ extension CreateRecipeView {
         inputMode = .byWeight
         if pendingNameChoices.isEmpty && pendingUncertainIngredients.isEmpty {
             navPath.append(.details)
-            scheduleNextScanPrompt()
+            scheduleConversionReview()
         } else {
             navPath.append(.scanReview)
         }
@@ -398,18 +391,11 @@ extension CreateRecipeView {
         print("Scan alternative ingredient pairs found: \(alternatives.count); queued prompts: \(queuedPromptCount); pairs: \(alternatives.joined(separator: " | "))")
     }
 
-    func scheduleNextScanPrompt(after delay: TimeInterval = 0) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            presentNextScanPrompt()
-        }
-    }
-
-    func presentNextScanPrompt() {
-        guard activeConversion == nil else { return }
-
-        if !pendingConversions.isEmpty {
-            activeConversion = pendingConversions.removeFirst()
-            return
+    func scheduleConversionReview() {
+        DispatchQueue.main.async {
+            guard conversionReview == nil, !pendingConversions.isEmpty else { return }
+            conversionReview = UnknownIngredientConversionBatch(ingredients: pendingConversions)
+            pendingConversions.removeAll()
         }
     }
 
@@ -516,20 +502,18 @@ extension CreateRecipeView {
     }
     #endif
 
-    /// Handles the user's response to an "unknown ingredient" conversion prompt: either
-    /// saves the provided gram conversion and folds the ingredient into the regular
-    /// percent-based ingredients, or keeps it as an "extra" ingredient in its original unit.
-    func resolveConversionPrompt(useGrams: Bool) {
-        guard let pending = activeConversion else { return }
-        activeConversion = nil
-        defer {
-            conversionGramsText = ""
-            scheduleNextScanPrompt(after: 0.4)
+    func applyConversionReview(_ gramsByIngredient: [UUID: Double]) {
+        guard let conversionReview else { return }
+        for ingredient in conversionReview.ingredients {
+            applyConversion(for: ingredient, gramsPerUnit: gramsByIngredient[ingredient.id])
         }
+        self.conversionReview = nil
+    }
 
-        if useGrams, let perUnit = Double(conversionGramsText), perUnit > 0 {
-            IngredientConversionStore.shared.save(name: pending.name, unit: pending.unit, gramsPerUnit: perUnit)
-            let totalGrams = pending.amount * perUnit
+    private func applyConversion(for pending: PendingConversion, gramsPerUnit: Double?) {
+        if let gramsPerUnit {
+            IngredientConversionStore.shared.save(name: pending.name, unit: pending.unit, gramsPerUnit: gramsPerUnit)
+            let totalGrams = pending.amount * gramsPerUnit
 
             if let value = convertedValue(grams: totalGrams, isPreferment: pending.isPreferment) {
                 addConvertedIngredient(name: pending.name, value: value, isPreferment: pending.isPreferment)

@@ -363,6 +363,11 @@ struct PendingConversion: Identifiable {
     var isPreferment: Bool
 }
 
+struct UnknownIngredientConversionBatch: Identifiable {
+    let id = UUID()
+    let ingredients: [PendingConversion]
+}
+
 /// Which of the four scanned-ingredient arrays a row belongs to, so a queued name
 /// choice can locate and update the right row after the user picks.
 enum IngredientRowKind {

@@ -144,7 +144,7 @@ extension XCUIApplication {
         if button.waitForExistence(timeout: 2) {
             button.tap()
         } else {
-            buttons["Adjust"].tap()
+            buttons["Tweak"].tap()
         }
     }
 
@@ -162,7 +162,7 @@ extension XCUIApplication {
         field.replaceNumericValue(weight, app: self)
     }
 
-    /// Enters the Adjust tab. Ingredient controls are now always visible there.
+    /// Enters the Tweak tab. Ingredient controls are now always visible there.
     func toggleAdjustIngredients() {
         showAdjustMode()
     }

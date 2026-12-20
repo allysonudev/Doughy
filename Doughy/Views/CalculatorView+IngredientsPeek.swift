@@ -232,7 +232,7 @@ extension CalculatorView {
         let doughWeight = ingredient.weight - prefermentWeight
         let key = "dough:\(ingredient.name)"
         let units = cycleUnits(for: ingredient.name, grams: ingredient.weight)
-        let currentUnit = ingredientDisplayUnits[key] ?? "grams"
+        let currentUnit = session.ingredientDisplayUnits[key] ?? "grams"
         let weightText = weightDisplay(grams: doughWeight, unit: currentUnit, for: ingredient.name)
         return compactIngredientRow(
             name: ingredient.name,
@@ -253,7 +253,7 @@ extension CalculatorView {
     func compactPrefermentRow(_ ingredient: CalculatedIngredient, showDivider: Bool) -> some View {
         let key = "preferment:\(ingredient.name)"
         let units = cycleUnits(for: ingredient.name, grams: ingredient.weight)
-        let currentUnit = ingredientDisplayUnits[key] ?? "grams"
+        let currentUnit = session.ingredientDisplayUnits[key] ?? "grams"
         let weightText = weightDisplay(grams: ingredient.weight, unit: currentUnit, for: ingredient.name)
 
         return compactIngredientRow(

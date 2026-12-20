@@ -31,7 +31,6 @@ struct CreateRecipeView: View {
 
     @State var inputMode: RecipeInputMode? = nil  // nil → show mode picker
     @State var navPath: [CreateStep] = []
-    @State var selectedStudioStep: CreateStep = .details
     @State var selectedStudioStartOption: StudioStartOption = .percent
     @State var modeBeforeReturningToStudioStart: RecipeInputMode?
 
@@ -89,10 +88,9 @@ struct CreateRecipeView: View {
     // Convert-to-weight suggestions for additional ingredients, shown on "Next"
     @State var conversionSheetData: ExtraIngredientConversionSheetData?
 
-    // Conversion prompts for scanned "extra" ingredients
+    // Unknown volume conversions from scans and recipe links
     @State var pendingConversions: [PendingConversion] = []
-    @State var activeConversion: PendingConversion?
-    @State var conversionGramsText: String = ""
+    @State var conversionReview: UnknownIngredientConversionBatch?
 
     // Name-alternative prompts for scanned ingredients with two listed options
     @State var pendingNameChoices: [PendingNameChoice] = []

@@ -40,6 +40,87 @@ extension View {
     }
 }
 
+struct UnknownIngredientConversionSheet: View {
+    let ingredients: [PendingConversion]
+    let onContinue: ([UUID: Double]) -> Void
+    @State private var gramsText: [UUID: String] = [:]
+
+    var body: some View {
+        let entries = gramsText.mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.value.isEmpty }
+        let conversions = ingredients.reduce(into: [UUID: Double]()) { result, ingredient in
+            guard let text = entries[ingredient.id],
+                  let value = try? FlexibleDecimalParseStrategy().parse(text),
+                  value.isFinite, value > 0, (ingredient.amount * value).isFinite else { return }
+            result[ingredient.id] = value
+        }
+
+        NavigationStack {
+            Form {
+                Section {
+                    Text("Enter grams per unit to convert an ingredient. Leave a field blank to keep its original unit. Doughy remembers these choices for future recipes.")
+                        .foregroundStyle(.secondary)
+                }
+                Section {
+                    ForEach(ingredients) { ingredient in
+                        ingredientRow(ingredient, isInvalid: entries[ingredient.id] != nil && conversions[ingredient.id] == nil)
+                    }
+                }
+            }
+            .navigationTitle(String(localized: "create.unknown_ingredients.title", defaultValue: "Unknown Ingredients (\(ingredients.count))"))
+            .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Button {
+                    onContinue(conversions)
+                } label: {
+                    Text("Continue")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(entries.count != conversions.count)
+                .accessibilityIdentifier("unknownIngredientsContinueButton")
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .background(.bar)
+            }
+            .keyboardDismissible()
+        }
+        .interactiveDismissDisabled()
+    }
+
+    private func ingredientRow(_ ingredient: PendingConversion, isInvalid: Bool) -> some View {
+        let unit = VolumeUnitFormatter.label(unit: ingredient.unit, amount: 1)
+        let fieldLabel = String(
+            format: String(localized: "create.unknown_ingredient.grams_per_unit", defaultValue: "Grams per %@"), unit
+        )
+        let grams = Binding(
+            get: { gramsText[ingredient.id, default: ""] },
+            set: { gramsText[ingredient.id] = $0 }
+        )
+
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(ingredient.name)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            Text(VolumeUnitFormatter.format(amount: ingredient.amount, unit: ingredient.unit))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            TextField(fieldLabel, text: grams)
+                .keyboardType(.decimalPad)
+                .frame(minHeight: 44)
+                .accessibilityLabel(Text("\(fieldLabel), \(ingredient.name)"))
+                .accessibilityIdentifier("unknownIngredientGramsField")
+            if isInvalid {
+                Text("Enter a valid number greater than zero.")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
 // MARK: - ModeCard
 
 struct ModeCard: View {

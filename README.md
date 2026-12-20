@@ -21,6 +21,10 @@ This app is created to make it as easy as possible to calculate your dough recip
 - Completely in the mass-based metric system
   - If you're using this app, you know volumetric baking is imprecise and leads to inconsistent results. Using grams for measurements also allows for finer precision of the ingredients.
 
+## Release branches
+
+Use `release/<major>.<minor>` for each target release. Branch from the release you are working on and target that same release when you open a pull request. The current release branch is `release/2.0`.
+
 # Give feedback by posting an issue here or by using the app to email me any questions or concerns you have.
 
 # Thank you to [Eureka](https://github.com/xmartlabs/Eureka/) for making it easier to create almost all of this app.

@@ -58,6 +58,7 @@ enum VolumeUnitFormatter {
 
     /// Like `format(amount:unit:)` but uses localized unit names.
     static func localizedFormat(amount: Double, unit: String) -> String {
+        if unit == Ingredient.unmeasuredExtraUnit { return "" }
         if unit == "count" {
             return String(Int(amount.rounded()))
         }
@@ -76,6 +77,7 @@ enum VolumeUnitFormatter {
     }
 
     static func format(amount: Double, unit: String) -> String {
+        if unit == Ingredient.unmeasuredExtraUnit { return "" }
         let amountString: String
         let displayAmount: Double
         if amount == amount.rounded() {

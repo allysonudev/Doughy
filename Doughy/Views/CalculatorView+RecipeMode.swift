@@ -193,19 +193,19 @@ extension CalculatorView {
     var notesSection: some View {
         Section("Notes") {
             if overrideDiff != nil {
-                TextField("Changes from default", text: $tweakText, axis: .vertical)
+                TextField("Changes from default", text: Binding(get: { tweakText }, set: { tweakText = $0 }), axis: .vertical)
                     .accessibilityIdentifier("historyTweakField")
             }
-            TextField("Add a note about this batch...", text: $noteText, axis: .vertical)
+            TextField("Add a note about this batch...", text: $session.noteText, axis: .vertical)
                 .accessibilityIdentifier("historyNoteField")
             HStack {
                 Button("Save Note") {
                     saveNote()
                 }
-                .disabled(combinedNoteText.isEmpty || combinedNoteText == lastSavedNoteText)
+                .disabled(combinedNoteText.isEmpty || combinedNoteText == session.lastSavedNoteText)
                 .accessibilityIdentifier("saveNoteButton")
 
-                if combinedNoteText == lastSavedNoteText, lastSavedNoteText != nil {
+                if combinedNoteText == session.lastSavedNoteText, session.lastSavedNoteText != nil {
                     Spacer()
                     Text("Saved")
                         .foregroundStyle(.secondary)
@@ -238,7 +238,7 @@ extension CalculatorView {
     func calculatedIngredientRow(_ ingredient: CalculatedIngredient) -> some View {
         let key = "preferment:\(ingredient.name)"
         let units = cycleUnits(for: ingredient.name, grams: ingredient.weight)
-        let currentUnit = ingredientDisplayUnits[key] ?? "grams"
+        let currentUnit = session.ingredientDisplayUnits[key] ?? "grams"
         let weightText = weightDisplay(grams: ingredient.weight, unit: currentUnit, for: ingredient.name)
         return HStack {
             VStack(alignment: .leading, spacing: 2) {
@@ -274,7 +274,7 @@ extension CalculatorView {
         let doughWeight = ingredient.weight - prefermentWeight
         let key = "dough:\(ingredient.name)"
         let units = cycleUnits(for: ingredient.name, grams: ingredient.weight)
-        let currentUnit = ingredientDisplayUnits[key] ?? "grams"
+        let currentUnit = session.ingredientDisplayUnits[key] ?? "grams"
         let weightText = weightDisplay(grams: doughWeight, unit: currentUnit, for: ingredient.name)
 
         return HStack {
