@@ -163,7 +163,10 @@ struct RecipeWebsiteImporter {
 
         var resolved: [WebsiteResolvedIngredient] = []
         for line in ingredientLines where !ignoredLines.contains(line) {
-            guard var ingredient = resolveIngredientLine(line) else { continue }
+            var ingredient = resolveIngredientLine(line) ?? WebsiteResolvedIngredient(
+                originalLine: line, name: line, weightGrams: 0, isFlour: false,
+                isExtra: true, extraAmount: 0, extraUnit: Ingredient.unmeasuredExtraUnit
+            )
             if preferment?.lines.contains(line) == true {
                 ingredient.isPreferment = true
             }

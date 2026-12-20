@@ -9,6 +9,8 @@
 import UIKit
 
 class Ingredient: NSObject {
+    // The ingredient name contains the original line, including any unparsed quantity.
+    static let unmeasuredExtraUnit = "unmeasured"
     
     let name: String
     let isFlour: Bool

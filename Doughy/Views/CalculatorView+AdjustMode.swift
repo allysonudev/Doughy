@@ -39,13 +39,13 @@ extension CalculatorView {
             adjustIntInputRow(
                 title: "Number of Doughs",
                 placeholder: 1,
-                value: $doughCount,
+                value: $session.doughCount,
                 accessibilityIdentifier: "doughCountField"
             )
             adjustInputRow(
                 title: "Single Dough Weight",
                 placeholder: currentRecipe.defaultWeight,
-                value: $singleDoughWeight,
+                value: $session.singleDoughWeight,
                 unit: String(localized: "unit.grams.short", defaultValue: "g"),
                 accessibilityIdentifier: "singleDoughWeightField"
             )
@@ -90,7 +90,7 @@ extension CalculatorView {
             adjustInputRow(
                 title: "Flour of Total",
                 placeholder: preferment.flourPercentage,
-                value: $prefermentTotalPercent,
+                value: $session.prefermentTotalPercent,
                 unit: percentFormatter.percentSymbol
             )
             ForEach(Array(preferment.ingredients.enumerated()), id: \.offset) { index, ingredient in
@@ -99,8 +99,8 @@ extension CalculatorView {
                         title: ingredient.name,
                         placeholder: ingredient.defaultWeight ?? 0,
                         value: Binding(
-                            get: { prefermentIngredientWeights[index] },
-                            set: { prefermentIngredientWeights[index] = $0 }
+                            get: { session.prefermentIngredientWeights[index] },
+                            set: { session.prefermentIngredientWeights[index] = $0 }
                         ),
                         unit: String(localized: "unit.grams.short", defaultValue: "g"),
                         accessibilityIdentifier: "prefermentIngredientWeightField_\(index)"
@@ -115,8 +115,8 @@ extension CalculatorView {
                         title: ingredient.name,
                         placeholder: ingredient.defaultPercentage,
                         value: Binding(
-                            get: { prefermentIngredientPercents[index] },
-                            set: { prefermentIngredientPercents[index] = $0 }
+                            get: { session.prefermentIngredientPercents[index] },
+                            set: { session.prefermentIngredientPercents[index] = $0 }
                         ),
                         unit: percentFormatter.percentSymbol,
                         accessibilityIdentifier: "prefermentIngredientPercentField_\(index)"
@@ -129,15 +129,15 @@ extension CalculatorView {
     var mainDoughAdjustPanel: some View {
         adjustPanel(title: isWeightRecipe ? "Dough Weights" : "Dough") {
             ForEach(Array(currentRecipe.ingredients.enumerated()), id: \.offset) { index, ingredient in
-                if ingredient.extraAmount != nil || pendingRemovedYeastName == ingredient.name {
+                if ingredient.extraAmount != nil || session.pendingRemovedYeastName == ingredient.name {
                     EmptyView()
                 } else if isWeightRecipe {
                     adjustInputRow(
                         title: ingredient.name,
                         placeholder: ingredient.defaultWeight ?? 0,
                         value: Binding(
-                            get: { ingredientWeights[index] },
-                            set: { ingredientWeights[index] = $0 }
+                            get: { session.ingredientWeights[index] },
+                            set: { session.ingredientWeights[index] = $0 }
                         ),
                         unit: String(localized: "unit.grams.short", defaultValue: "g"),
                         accessibilityIdentifier: "ingredientWeightField_\(index)"
@@ -152,8 +152,8 @@ extension CalculatorView {
                         title: ingredient.name,
                         placeholder: ingredient.defaultPercentage,
                         value: Binding(
-                            get: { ingredientPercents[index] },
-                            set: { ingredientPercents[index] = $0 }
+                            get: { session.ingredientPercents[index] },
+                            set: { session.ingredientPercents[index] = $0 }
                         ),
                         unit: percentFormatter.percentSymbol,
                         accessibilityIdentifier: "ingredientPercentField_\(index)"
@@ -168,15 +168,17 @@ extension CalculatorView {
                     .textCase(.uppercase)
                     .foregroundStyle(.secondary)
                 ForEach(Array(currentRecipe.ingredients.enumerated()), id: \.offset) { index, ingredient in
-                    if let amount = ingredient.extraAmount, let unit = ingredient.extraUnit {
+                    if ingredient.extraUnit == Ingredient.unmeasuredExtraUnit {
+                        adjustReadOnlyRow(title: ingredient.name, value: "")
+                    } else if let amount = ingredient.extraAmount, let unit = ingredient.extraUnit {
                         adjustInputRow(
                             title: ingredient.name,
                             placeholder: amount,
                             value: Binding(
-                                get: { extraIngredientAmounts[index] },
-                                set: { extraIngredientAmounts[index] = $0 }
+                                get: { session.extraIngredientAmounts[index] },
+                                set: { session.extraIngredientAmounts[index] = $0 }
                             ),
-                            unit: VolumeUnitFormatter.label(unit: unit, amount: extraIngredientAmounts[index] ?? amount),
+                            unit: VolumeUnitFormatter.label(unit: unit, amount: session.extraIngredientAmounts[index] ?? amount),
                             accessibilityIdentifier: "extraIngredientAmountField_\(index)"
                         )
                     }
@@ -188,13 +190,13 @@ extension CalculatorView {
     var temperatureAdjustPanel: some View {
         adjustPanel(title: "Temperatures") {
             ForEach(Array(currentRecipe.ingredients.enumerated()), id: \.offset) { index, ingredient in
-                if let temp = ingredient.temperature, pendingRemovedYeastName != ingredient.name {
+                if let temp = ingredient.temperature, session.pendingRemovedYeastName != ingredient.name {
                     adjustInputRow(
                         title: ingredient.name,
                         placeholder: temp.value,
                         value: Binding(
-                            get: { ingredientTemps[index] },
-                            set: { ingredientTemps[index] = $0 }
+                            get: { session.ingredientTemps[index] },
+                            set: { session.ingredientTemps[index] = $0 }
                         ),
                         unit: settings.preferredTemp().localizedSymbol
                     )
@@ -207,8 +209,8 @@ extension CalculatorView {
                             title: "\(effectivePreferment.name) - \(ingredient.name)",
                             placeholder: temp.value,
                             value: Binding(
-                                get: { ingredientTemps[1000 + index] },
-                                set: { ingredientTemps[1000 + index] = $0 }
+                                get: { session.ingredientTemps[1000 + index] },
+                                set: { session.ingredientTemps[1000 + index] = $0 }
                             ),
                             unit: settings.preferredTemp().localizedSymbol
                         )

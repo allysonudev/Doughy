@@ -87,6 +87,37 @@ final class RecipeWebsiteImporterTests: XCTestCase {
         XCTAssertTrue(draft.resolvedIngredients.contains { $0.name == "Bread Flour" && $0.isFlour })
     }
 
+    func testKeepsUnparsedIngredientLinesWithTheOriginalMeasurements() throws {
+        let html = """
+        <script type="application/ld+json">
+        {
+          "@type": "Recipe",
+          "name": "Sloppy Joes",
+          "recipeIngredient": [
+            "1 lb. ground beef",
+            "1/3 green bell pepper, minced",
+            "1/2 large yellow onion, minced",
+            "dash of hot sauce (optional)"
+          ]
+        }
+        </script>
+        """
+
+        let draft = try RecipeWebsiteImporter.parse(html: html, sourceURL: sourceURL)
+        let beef = try XCTUnwrap(draft.resolvedIngredients.first)
+        XCTAssertFalse(beef.isExtra)
+        XCTAssertFalse(beef.isFlour)
+        XCTAssertEqual(beef.weightGrams, 16 * UnitConversion.gramsPerOunce, accuracy: 0.001)
+
+        let additional = draft.resolvedIngredients.filter(\.isExtra)
+        XCTAssertEqual(additional.map(\.name), Array(draft.ingredientLines.dropFirst()))
+        for ingredient in additional {
+            XCTAssertEqual(ingredient.extraUnit, Ingredient.unmeasuredExtraUnit)
+            XCTAssertEqual(ingredient.extraAmount, 0)
+            XCTAssertFalse(ExtraIngredientConversion.canLearnGramConversion(for: ingredient.extraUnit))
+        }
+    }
+
     func testDecodesNumericHTMLEntities() throws {
         let html = """
         <script type="application/ld+json">

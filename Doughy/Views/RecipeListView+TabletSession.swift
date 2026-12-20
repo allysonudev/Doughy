@@ -5,15 +5,32 @@
 
 import SwiftUI
 
-struct TabletRepeatButton: View {
+private struct BatchStepperButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(isEnabled ? Color.accentColor : Color.secondary)
+            .frame(width: 26, height: 26)
+            .background(
+                configuration.isPressed ? Color.accentColor.opacity(0.18) : Color(.secondarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: 6)
+            )
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+}
+
+private struct TabletRepeatButton: View {
     let systemImage: String
-    let isProminent: Bool
     let action: () -> Void
 
     @State var repeatTask: Task<Void, Never>?
 
     var body: some View {
-        styledButton
+        Button(action: action) { Image(systemName: systemImage) }
+            .buttonStyle(BatchStepperButtonStyle())
             .onLongPressGesture(minimumDuration: 0.35, maximumDistance: 44) {
             } onPressingChanged: { isPressing in
                 if isPressing {
@@ -25,26 +42,6 @@ struct TabletRepeatButton: View {
             .onDisappear {
                 stopRepeating()
             }
-    }
-
-    @ViewBuilder
-    var styledButton: some View {
-        if isProminent {
-            rawButton
-                .buttonStyle(.borderedProminent)
-                .tabletProminentIconButtonChrome()
-        } else {
-            rawButton
-                .buttonStyle(.bordered)
-                .tabletIconButtonChrome()
-        }
-    }
-
-    var rawButton: some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .frame(width: 44, height: 44)
-        }
     }
 
     func startRepeating() {
@@ -65,17 +62,27 @@ struct TabletRepeatButton: View {
         repeatTask = nil
     }
 }
-enum TabletBakeSessionMode: String, CaseIterable {
-    case recipe = "Recipe"
-    case adjust = "Adjust"
-
+extension RecipeSessionMode {
     var sortIndex: Int {
-        TabletBakeSessionMode.allCases.firstIndex(of: self) ?? 0
+        RecipeSessionMode.allCases.firstIndex(of: self) ?? 0
     }
 }
 
-private enum TabletBakeSessionScrollTarget {
-    case sessionNote
+private struct BatchNumberFieldStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .font(.subheadline.weight(.semibold))
+            .monospacedDigit()
+            .multilineTextAlignment(.center)
+            .textFieldStyle(.plain)
+            .padding(.horizontal, 4)
+            .frame(minHeight: 44)
+            .background {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Color(.secondarySystemGroupedBackground))
+                    .padding(.vertical, 7)
+            }
+    }
 }
 
 enum TabletBakeSessionKeys {
@@ -93,6 +100,7 @@ enum TabletBakeSessionKeys {
 
 struct TabletBakeSessionView: View {
     let recipe: any RecipeProtocol
+    @Bindable var session: RecipeBakeSession
     let onEdit: () -> Void
     let onCopy: () -> Void
     let onShare: () -> Void
@@ -100,28 +108,14 @@ struct TabletBakeSessionView: View {
 
     @Environment(RecipeStore.self) var store
     @Environment(\.colorScheme) var colorScheme
-    @State var mode: TabletBakeSessionMode = .recipe
+    @Environment(\.dynamicTypeSize) var dynamicTypeSize
+    @ScaledMetric(relativeTo: .subheadline) var batchQuantityFieldWidth: CGFloat = 44
+    @ScaledMetric(relativeTo: .subheadline) var batchWeightFieldWidth: CGFloat = 60
     @State var modeTransitionEdge: Edge = .bottom
-    @State var quantity = 1
-    @State var singleBatchSize: Double
-    @State var ingredientPercents: [Int: Double] = [:]
-    @State var extraIngredientAmounts: [Int: Double] = [:]
-    @State var ingredientTemps: [Int: Double] = [:]
-    @State var prefermentIngredientPercents: [Int: Double] = [:]
-    @State var ingredientWeights: [Int: Double] = [:]
-    @State var prefermentIngredientWeights: [Int: Double] = [:]
-    @State var prefermentTotalPercent: Double?
     @State var calculatedRecipe: (any CalculatedRecipeProtocol)?
     @State var calculationError: String?
-    @State var noteText = ""
-    @FocusState var sessionNoteFocused: Bool
-    /// Session-scoped preferment add/remove state. There's no "Set as Default"
-    /// mechanism on the tablet Adjust tab for any override yet, so - like
-    /// every other field here - this only affects this bake session and is
-    /// never written back to the stored recipe.
-    @State var pendingPreferment: Preferment?
-    @State var pendingRemovedYeastName: String?
-    @State var prefermentRemoved = false
+    @State var showingSessionNote = false
+    @State var noteSaveError: String?
     @State var showingAddPreferment = false
     @State var showingRemovePrefermentConfirmation = false
     @State var showingSetAsDefaultConfirmation = false
@@ -133,33 +127,32 @@ struct TabletBakeSessionView: View {
 
     init(
         recipe: any RecipeProtocol,
+        session: RecipeBakeSession,
         onEdit: @escaping () -> Void,
         onCopy: @escaping () -> Void,
         onShare: @escaping () -> Void,
         onHistory: @escaping () -> Void
     ) {
         self.recipe = recipe
+        self.session = session
         self.onEdit = onEdit
         self.onCopy = onCopy
         self.onShare = onShare
         self.onHistory = onHistory
-        let defaults = UserDefaults.standard
-        let savedQuantity = defaults.integer(forKey: TabletBakeSessionKeys.quantity(for: recipe))
-        let savedSize = defaults.double(forKey: TabletBakeSessionKeys.singleBatchSize(for: recipe))
-        _quantity = State(initialValue: savedQuantity > 0 ? savedQuantity : 1)
-        _singleBatchSize = State(initialValue: savedSize > 0 ? savedSize : recipe.defaultWeight)
     }
 
-    /// The recipe as currently stored, looked up from `store.collections` so
-    /// edits made elsewhere (e.g. "Set as Default", or the recipe editor) are
-    /// reflected here once the store refreshes - the `recipe` passed at init
-    /// is a snapshot and doesn't update on its own. Falls back to that
-    /// snapshot if the recipe can no longer be found (e.g. it was just
-    /// deleted).
     var currentRecipe: any RecipeProtocol {
-        store.collections
-            .first { $0.name == recipe.collection }?
-            .recipes.first { $0.name == recipe.name } ?? recipe
+        session.currentRecipe(in: store, fallback: recipe)
+    }
+
+    var quantity: Int {
+        get { max(session.doughCount ?? 1, 1) }
+        nonmutating set { session.doughCount = newValue }
+    }
+
+    var singleBatchSize: Double {
+        get { session.singleDoughWeight ?? currentRecipe.defaultWeight }
+        nonmutating set { session.singleDoughWeight = newValue }
     }
 
     var totalBatchSize: Double {
@@ -170,14 +163,14 @@ struct TabletBakeSessionView: View {
         RecipeDiff.summarize(from: RecipeSnapshot(from: currentRecipe), to: currentOverrides().applied(to: currentRecipe))
     }
 
-    var modeBinding: Binding<TabletBakeSessionMode> {
+    var modeBinding: Binding<RecipeSessionMode> {
         Binding {
-            mode
+            session.mode
         } set: { newMode in
-            if newMode != mode {
-                modeTransitionEdge = newMode.sortIndex > mode.sortIndex ? .bottom : .top
+            if newMode != session.mode {
+                modeTransitionEdge = newMode.sortIndex > session.mode.sortIndex ? .bottom : .top
             }
-            mode = newMode
+            session.mode = newMode
         }
     }
 
@@ -218,8 +211,8 @@ struct TabletBakeSessionView: View {
     /// The preferment as it stands this session: the stored one, unless the
     /// user added or removed one via the Adjust tab this bake session.
     var effectivePreferment: Preferment? {
-        if prefermentRemoved { return nil }
-        return pendingPreferment ?? preferment
+        if session.prefermentRemoved { return nil }
+        return session.pendingPreferment ?? preferment
     }
 
     var canAddPreferment: Bool {
@@ -227,7 +220,8 @@ struct TabletBakeSessionView: View {
     }
 
     var hasTemperatures: Bool {
-        currentRecipe.containsVariableTemps()
+        currentRecipe.ingredients.contains { $0.temperature != nil && $0.name != session.pendingRemovedYeastName }
+            || effectivePreferment?.ingredients.contains { $0.temperature != nil } == true
     }
 
     var isWeightRecipe: Bool {
@@ -244,14 +238,14 @@ struct TabletBakeSessionView: View {
             Divider()
             ZStack {
                 Group {
-                    switch mode {
+                    switch session.mode {
                     case .recipe:
                         recipeFocus
                     case .adjust:
                         adjustFocus
                     }
                 }
-                .id(mode)
+                .id(session.mode)
                 .transition(modeTransition)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -259,7 +253,7 @@ struct TabletBakeSessionView: View {
             // can keep extending under the home indicator.
             .clipped()
             .paneBackground(Color(.systemBackground).opacity(0.72))
-            .animation(.easeInOut(duration: 0.2), value: mode)
+            .animation(.easeInOut(duration: 0.2), value: session.mode)
         }
         .paneBackground(Color(.systemGroupedBackground))
         .onAppear {
@@ -274,18 +268,18 @@ struct TabletBakeSessionView: View {
             saveBatchSettings()
             calculate()
         }
-        .onChange(of: ingredientPercents) { _, _ in calculate() }
-        .onChange(of: extraIngredientAmounts) { _, _ in calculate() }
-        .onChange(of: ingredientTemps) { _, _ in calculate() }
-        .onChange(of: prefermentIngredientPercents) { _, _ in calculate() }
-        .onChange(of: ingredientWeights) { _, _ in calculate() }
-        .onChange(of: prefermentIngredientWeights) { _, _ in calculate() }
-        .onChange(of: prefermentTotalPercent) { _, _ in calculate() }
+        .onChange(of: session.ingredientPercents) { _, _ in calculate() }
+        .onChange(of: session.extraIngredientAmounts) { _, _ in calculate() }
+        .onChange(of: session.ingredientTemps) { _, _ in calculate() }
+        .onChange(of: session.prefermentIngredientPercents) { _, _ in calculate() }
+        .onChange(of: session.ingredientWeights) { _, _ in calculate() }
+        .onChange(of: session.prefermentIngredientWeights) { _, _ in calculate() }
+        .onChange(of: session.prefermentTotalPercent) { _, _ in calculate() }
         .sheet(isPresented: $showingAddPreferment) {
             AddPrefermentView(recipe: currentRecipe) { preferment, removedYeastName in
-                pendingPreferment = preferment
-                pendingRemovedYeastName = removedYeastName
-                prefermentRemoved = false
+                session.pendingPreferment = preferment
+                session.pendingRemovedYeastName = removedYeastName
+                session.prefermentRemoved = false
                 resetPrefermentSessionOverrides()
             }
             .environment(store)
@@ -299,26 +293,39 @@ struct TabletBakeSessionView: View {
     }
 
     var header: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 16) {
-                CollectionAvatar(collection: currentRecipe.collection, size: 52)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(currentRecipe.name)
-                        .font(.largeTitle.bold())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                    Text(DefaultLocalization.collectionName(currentRecipe.collection))
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer()
-                tabletToolbarButtons
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                recipeHeading
+                Spacer(minLength: 0)
+                recipeActionsMenu
             }
-            modePicker
+            HStack(alignment: .top, spacing: 12) {
+                if session.mode == .recipe {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 16) {
+                            modePicker
+                            batchMetrics
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            modePicker
+                            ViewThatFits(in: .horizontal) {
+                                batchMetrics
+                                VStack(alignment: .leading, spacing: 3) {
+                                    batchMetricLabels
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    modePicker
+                }
+
+                Spacer(minLength: 0)
+                sessionNoteButton
+            }
         }
-        .padding(.horizontal, 28)
-        .padding(.vertical, 18)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
         .background {
             Color.clear
                 .liquidGlassSurface(
@@ -328,159 +335,186 @@ struct TabletBakeSessionView: View {
         }
     }
 
+    var recipeHeading: some View {
+        HStack(spacing: 10) {
+            CollectionAvatar(collection: currentRecipe.collection, size: 40)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(currentRecipe.name)
+                    .font(.title2.bold())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(DefaultLocalization.collectionName(currentRecipe.collection))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
     var modePicker: some View {
         Picker("Mode", selection: modeBinding) {
-            ForEach(TabletBakeSessionMode.allCases, id: \.self) { mode in
-                Text(mode.rawValue).tag(mode)
+            ForEach(RecipeSessionMode.allCases, id: \.self) { mode in
+                Text(mode.title).tag(mode)
             }
         }
         .pickerStyle(.segmented)
-        .frame(width: 240)
+        .frame(idealWidth: 170, maxWidth: 200)
     }
 
-    var tabletToolbarButtons: some View {
-        HStack(spacing: 8) {
-            toolbarButton(systemImage: "pencil", label: "Edit", action: onEdit)
-            toolbarButton(systemImage: "plus.square.on.square", label: "Copy", action: onCopy)
-            toolbarButton(systemImage: "square.and.arrow.up", label: "Share", action: onShare)
-            toolbarButton(systemImage: "clock.arrow.circlepath", label: "History", action: onHistory)
+    var recipeActionsMenu: some View {
+        Menu {
+            Button("Edit", systemImage: "pencil", action: onEdit)
+            Button("Copy", systemImage: "plus.square.on.square", action: onCopy)
+            Button("Share", systemImage: "square.and.arrow.up", action: onShare)
+            Button("History", systemImage: "clock.arrow.circlepath", action: onHistory)
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.title3)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
-    }
-
-    func toolbarButton(systemImage: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.body)
-                .frame(width: 34, height: 34)
-        }
-        .buttonStyle(.bordered)
-        .tabletIconButtonChrome()
-        .accessibilityLabel(label)
+        .accessibilityLabel("Recipe Actions")
     }
 
     var recipeFocus: some View {
         GeometryReader { proxy in
-            ScrollViewReader { scrollProxy in
-                ScrollView {
-                    VStack(spacing: 18) {
-                        batchSummary
-                        HStack(alignment: .top, spacing: 18) {
-                            // Flexible so the column can give up width when the library panel is open
-                            // on narrower layouts instead of forcing the workspace wider than the screen.
-                            ingredientsColumn
-                                .frame(minWidth: 250, maxWidth: 310)
-                            instructionsColumn
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                        .frame(height: recipeFocusColumnsHeight(in: proxy))
-                        sessionNote
-                            .id(TabletBakeSessionScrollTarget.sessionNote)
+            if let split = workspaceColumnSplit(in: proxy) {
+                HStack(alignment: .top, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Ingredients").font(.headline)
+                        ScrollView { ingredientsContent }
                     }
-                    .padding(24)
-                    .frame(minHeight: proxy.size.height, alignment: .top)
+                    .frame(width: split.leadingWidth)
+
+                    Divider()
+                        .frame(width: split.gutter)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Instructions").font(.headline)
+                        ScrollView { instructionsContent }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: sessionNoteFocused) { _, isFocused in
-                    guard isFocused else { return }
-                    scrollSessionNoteIntoView(using: scrollProxy)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Ingredients").font(.headline)
+                        ingredientsContent
+                        Text("Instructions").font(.headline)
+                            .padding(.top, 6)
+                        instructionsContent
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
                 }
             }
         }
     }
 
-    func recipeFocusColumnsHeight(in proxy: GeometryProxy) -> CGFloat {
-        // The outer recipe scroll view needs the middle columns to have a concrete
-        // height; otherwise their nested scroll views expand instead of leaving room
-        // to scroll the Session Note above the landscape keyboard.
-        max(220, proxy.size.height * 0.48)
+    func workspaceColumnSplit(in proxy: GeometryProxy) -> (leadingWidth: CGFloat, gutter: CGFloat)? {
+        guard !dynamicTypeSize.isAccessibilitySize else { return nil }
+        let fold: CGRect?
+        if #available(iOS 27.1, *) {
+            // Match the physical hinge even when flat or when the side insets are asymmetric.
+            fold = proxy.reservedRegions(kind: .division, options: .includeInactive)
+                .map(\.frame)
+                .first { $0.height > $0.width && $0.midX > 0 && $0.midX < proxy.size.width }
+        } else {
+            fold = nil
+        }
+        let gutter = max(24, (fold?.width ?? 0) + 12)
+        let midpoint = fold?.midX ?? proxy.size.width / 2
+        let leadingWidth = midpoint - 20 - gutter / 2
+        let trailingWidth = proxy.size.width - midpoint - 20 - gutter / 2
+        guard min(leadingWidth, trailingWidth) >= 224 else { return nil }
+        return (leadingWidth, gutter)
     }
 
-    func scrollSessionNoteIntoView(using proxy: ScrollViewProxy) {
-        withAnimation(.easeInOut(duration: 0.2)) {
-            proxy.scrollTo(TabletBakeSessionScrollTarget.sessionNote, anchor: .bottom)
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            guard sessionNoteFocused else { return }
-            withAnimation(.easeInOut(duration: 0.2)) {
-                proxy.scrollTo(TabletBakeSessionScrollTarget.sessionNote, anchor: .bottom)
-            }
-        }
-    }
-
-    var batchSummary: some View {
+    var batchMetrics: some View {
         HStack(spacing: 12) {
-            metricCard(title: "Quantity", value: "\(quantity)")
-            metricCard(title: "Single Batch Size", value: weightFormatter.format(weight: singleBatchSize))
-            metricCard(title: "Total Batch Size", value: weightFormatter.format(weight: totalBatchSize))
+            batchMetricLabels
         }
     }
 
-    func metricCard(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    @ViewBuilder
+    var batchMetricLabels: some View {
+        batchMetric("Quantity", value: quantity.formatted(), accessibilityLabel: "Quantity")
+        batchMetric("Each", value: weightFormatter.format(weight: singleBatchSize), accessibilityLabel: "Single Batch Size")
+        batchMetric("Total", value: weightFormatter.format(weight: totalBatchSize), accessibilityLabel: "Total Batch Size")
+    }
+
+    func batchMetric(_ title: LocalizedStringKey, value: String, accessibilityLabel: LocalizedStringKey) -> some View {
+        HStack(spacing: 4) {
             Text(title)
-                .font(.caption)
-                .textCase(.uppercase)
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.title2.bold())
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+                .monospacedDigit()
+                .fontWeight(.semibold)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            Color.clear
-                .liquidGlassSurface(
-                    in: RoundedRectangle(cornerRadius: 8),
-                    tint: Color(.systemBackground).opacity(0.22)
+        .font(.subheadline)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(accessibilityLabel))
+        .accessibilityValue(value)
+    }
+
+    var ingredientsContent: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let prefermentRecipe {
+                ingredientSection(
+                    title: prefermentRecipe.preferment.name,
+                    trailing: weightFormatter.format(weight: prefermentRecipe.preferment.weight),
+                    ingredients: prefermentRecipe.preferment.ingredients,
+                    keyPrefix: "preferment"
                 )
+                finalDoughSection(preferment: prefermentRecipe.preferment)
+            } else {
+                ingredientSection(ingredients: finalDoughIngredients, keyPrefix: "dough")
+            }
+
+            if !extraIngredients.isEmpty {
+                extraIngredientSection
+            }
+
+            if let error = calculationError {
+                Text(error)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    var ingredientsColumn: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if let prefermentRecipe {
-                    ingredientSection(
-                        title: prefermentRecipe.preferment.name,
-                        trailing: weightFormatter.format(weight: prefermentRecipe.preferment.weight),
-                        ingredients: prefermentRecipe.preferment.ingredients
-                    )
-                    finalDoughSection(preferment: prefermentRecipe.preferment)
-                } else {
-                    ingredientSection(title: "Ingredients", ingredients: finalDoughIngredients)
+    func ingredientSection(
+        title: String? = nil,
+        trailing: String? = nil,
+        ingredients: [CalculatedIngredient],
+        keyPrefix: String
+    ) -> some View {
+        let names = ingredients.map(\.name)
+        return VStack(alignment: .leading, spacing: 0) {
+            if let title {
+                HStack {
+                    Text(title)
+                        .font(.headline)
+                    Spacer()
+                    if let trailing {
+                        Text(trailing)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
-
-                if !extraIngredients.isEmpty {
-                    extraIngredientSection
-                }
-
-                if let error = calculationError {
-                    Text(error)
-                        .font(.callout)
-                        .foregroundStyle(.red)
-                }
+                .padding(.bottom, 8)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
 
-    func ingredientSection(title: String, trailing: String? = nil, ingredients: [CalculatedIngredient]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(title)
-                    .font(.headline)
-                Spacer()
-                if let trailing {
-                    Text(trailing)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.bottom, 8)
-
-            ForEach(ingredients, id: \.name) { ingredient in
-                ingredientRow(name: ingredient.name, amount: weightFormatter.format(weight: ingredient.weight))
+            ForEach(Array(ingredients.enumerated()), id: \.offset) { index, ingredient in
+                let key = "\(keyPrefix):\(ingredient.name)"
+                ingredientWeightRow(
+                    name: ingredient.name,
+                    grams: ingredient.weight,
+                    key: names.firstIndex(of: ingredient.name) == index ? key : "\(key):\(index)"
+                )
             }
         }
         .padding(16)
@@ -492,13 +526,20 @@ struct TabletBakeSessionView: View {
     }
 
     func finalDoughSection(preferment: CalculatedPreferment) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let ingredients = finalDoughIngredients
+        let names = ingredients.map(\.name)
+        return VStack(alignment: .leading, spacing: 0) {
             Text("Final Dough")
                 .font(.headline)
                 .padding(.bottom, 8)
-            ForEach(finalDoughIngredients, id: \.name) { ingredient in
+            ForEach(Array(ingredients.enumerated()), id: \.offset) { index, ingredient in
                 let prefermentWeight = preferment.ingredients.first { $0.name == ingredient.name }?.weight ?? 0
-                ingredientRow(name: ingredient.name, amount: weightFormatter.format(weight: ingredient.weight - prefermentWeight))
+                let key = "dough:\(ingredient.name)"
+                ingredientWeightRow(
+                    name: ingredient.name,
+                    grams: ingredient.weight - prefermentWeight,
+                    key: names.firstIndex(of: ingredient.name) == index ? key : "\(key):\(index)"
+                )
             }
             ingredientRow(name: preferment.name, amount: weightFormatter.format(weight: preferment.weight))
         }
@@ -544,166 +585,236 @@ struct TabletBakeSessionView: View {
         }
     }
 
-    var instructionsColumn: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Instructions")
-                .font(.headline)
-            if currentRecipe.instructions.isEmpty {
-                ContentUnavailableView("No Instructions", systemImage: "list.number")
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        ForEach(Array(currentRecipe.instructions.enumerated()), id: \.offset) { index, instruction in
-                            HStack(alignment: .top, spacing: 12) {
-                                Text("\(index + 1)")
-                                    .font(.headline)
-                                    .foregroundStyle(.white)
-                                    .frame(width: 30, height: 30)
-                                    .background(.tint, in: Circle())
-                                Text(instruction.step)
-                                    .font(.body)
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .padding(14)
-                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
-                        }
-                    }
-                }
+    func ingredientWeightRow(name: String, grams: Double, key: String) -> some View {
+        let units = IngredientUnitCycle.units(for: name, grams: grams)
+        let currentUnit = session.ingredientDisplayUnits[key] ?? "grams"
+        let amount = IngredientUnitCycle.display(grams: grams, unit: currentUnit, name: name)
+        return ingredientRow(name: name, amount: amount)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                guard let units else { return }
+                let index = units.firstIndex(of: currentUnit) ?? 0
+                session.ingredientDisplayUnits[key] = units[(index + 1) % units.count]
             }
+            .accessibilityAddTraits(units == nil ? [] : .isButton)
+            .accessibilityHint(units == nil ? "" : String(localized: "Double-tap to cycle units"))
+    }
+
+    @ViewBuilder
+    var instructionsContent: some View {
+        if currentRecipe.instructions.isEmpty {
+            ContentUnavailableView("No Instructions", systemImage: "list.number")
+        } else {
+            instructionRows
         }
     }
 
-    var sessionNote: some View {
+    var instructionRows: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Session Note")
+            ForEach(Array(currentRecipe.instructions.enumerated()), id: \.offset) { index, instruction in
+                HStack(alignment: .top, spacing: 12) {
+                    Text("\(index + 1)")
                         .font(.headline)
-                    Text("Save observations about this bake to the recipe history.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(.tint, in: Circle())
+                    Text(instruction.step)
+                        .font(.body)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Spacer()
-                if currentOverrides().hasAnyOverride {
-                    Button("Set as Default") {
-                        showingSetAsDefaultConfirmation = true
-                    }
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("setAsDefaultButton")
-                    .confirmationDialog("Set as Default", isPresented: $showingSetAsDefaultConfirmation, titleVisibility: .visible) {
-                        Button("Set as Default") {
-                            setAsDefault()
-                        }
-                        Button("Cancel", role: .cancel) { }
-                    } message: {
-                        Text(overrideDiff ?? "No changes to apply.")
-                    }
-                }
-                Button("Save Note") {
-                    saveNote()
-                }
-                .buttonStyle(.borderedProminent)
-                .tabletProminentButtonChrome()
-                .disabled(noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .padding(14)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
             }
-
-            TextField("Crumb, timing, temperature, substitutions...", text: $noteText, axis: .vertical)
-                .focused($sessionNoteFocused)
-                .lineLimit(4...8)
-                .textFieldStyle(.plain)
-                .padding(12)
-                .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
-                .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 8))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(Color(.separator), lineWidth: 0.5)
-                }
         }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    var adjustFocus: some View {
+    var sessionNoteButton: some View {
+        Button {
+            noteSaveError = nil
+            showingSessionNote = true
+        } label: {
+            Label("Session Note", systemImage: "note.text")
+        }
+        .buttonStyle(.bordered)
+        .accessibilityIdentifier("sessionNoteButton")
+        .popover(isPresented: $showingSessionNote, arrowEdge: .top) {
+            sessionNoteEditor
+        }
+    }
+
+    var sessionNoteEditor: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                Text("Adjust Batch")
-                    .font(.title.bold())
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Session Note")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                TextField("Crumb, timing, temperature, substitutions...", text: $session.noteText, axis: .vertical)
+                    .lineLimit(3...6)
+                    .textFieldStyle(.plain)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityIdentifier("sessionNoteField")
 
-                HStack(alignment: .top, spacing: 18) {
-                    quantityCard
-                    singleBatchSizeCard
-                    totalBatchSizeCard
-                }
-
-                HStack(alignment: .top, spacing: 18) {
-                    if effectivePreferment != nil {
-                        prefermentAdjustPanel
-                    } else if canAddPreferment {
-                        addPrefermentPanel
-                    }
-                    mainDoughAdjustPanel
-                    temperatureAdjustPanel
-                }
-
-                if let error = calculationError {
-                    Text(error)
-                        .font(.callout)
+                if let noteSaveError {
+                    Text(noteSaveError)
+                        .font(.footnote)
                         .foregroundStyle(.red)
-                        .padding(.horizontal, 4)
+                }
+
+                HStack {
+                    Spacer()
+                    Button("Save Note") {
+                        saveNote()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tabletProminentButtonChrome()
+                    .disabled(session.noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("saveNoteButton")
                 }
             }
-            .padding(28)
+            .padding(16)
         }
+        .frame(idealWidth: 340, idealHeight: 200)
         .scrollDismissesKeyboard(.interactively)
     }
 
-    var quantityCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Quantity")
-                .font(.caption)
-                .textCase(.uppercase)
-                .foregroundStyle(.secondary)
-            TextField("1", value: quantityBinding, format: .number)
-                .font(.system(size: 42, weight: .bold, design: .rounded))
-                .keyboardType(.numberPad)
-                .textFieldStyle(.plain)
-                .padding(.vertical, 6)
-                .padding(.horizontal, 10)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 6))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(Color(.separator), lineWidth: 0.5)
+    var adjustFocus: some View {
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    batchAdjustments
+                    if let error = calculationError {
+                        Text(error)
+                            .font(.callout)
+                            .foregroundStyle(.red)
+                    }
+                    if let split = workspaceColumnSplit(in: proxy), hasSupportingAdjustments {
+                        HStack(alignment: .top, spacing: split.gutter) {
+                            mainDoughAdjustPanel
+                                .frame(width: split.leadingWidth)
+                            supportingAdjustments
+                        }
+                    } else {
+                        mainDoughAdjustPanel
+                        if hasSupportingAdjustments {
+                            supportingAdjustments
+                        }
+                    }
                 }
-            Spacer()
-            HStack(spacing: 10) {
-                Button {
-                    quantity = max(1, quantity - 1)
-                } label: {
-                    Image(systemName: "minus")
-                        .frame(width: 44, height: 44)
-                }
-                .buttonStyle(.bordered)
-                .tabletIconButtonChrome()
-                .disabled(quantity <= 1)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+    }
 
-                Button {
-                    quantity = min(99, quantity + 1)
-                } label: {
-                    Image(systemName: "plus")
-                        .frame(width: 44, height: 44)
+    var batchAdjustments: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                quantityControl.fixedSize(horizontal: true, vertical: false)
+                singleBatchSizeControl.fixedSize(horizontal: true, vertical: false)
+                batchTotal.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                setBatchDefaultsButton
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        quantityControl.fixedSize(horizontal: true, vertical: false)
+                        singleBatchSizeControl.fixedSize(horizontal: true, vertical: false)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        quantityControl
+                        singleBatchSizeControl
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .tabletProminentIconButtonChrome()
+                HStack(spacing: 8) {
+                    batchTotal
+                        .padding(.vertical, 4)
+                    Spacer(minLength: 0)
+                    setBatchDefaultsButton
+                }
             }
         }
-        .padding(20)
-        .frame(maxWidth: .infinity, minHeight: 190, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 2)
         .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color(.separator), lineWidth: 0.7)
+    }
+
+    @ViewBuilder
+    var setBatchDefaultsButton: some View {
+        if currentOverrides().hasAnyOverride {
+            Button("Set as Default") {
+                showingSetAsDefaultConfirmation = true
+            }
+            .buttonStyle(.bordered)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("setAsDefaultButton")
+            .confirmationDialog("Set as Default", isPresented: $showingSetAsDefaultConfirmation, titleVisibility: .visible) {
+                Button("Set as Default") {
+                    setAsDefault()
+                }
+                Button("Cancel", role: .cancel) { }
+            } message: {
+                Text(overrideDiff ?? "No changes to apply.")
+            }
+        }
+    }
+
+    var batchTotal: some View {
+        batchMetric("Total", value: weightFormatter.format(weight: totalBatchSize), accessibilityLabel: "Total Batch Size")
+    }
+
+    var hasSupportingAdjustments: Bool {
+        effectivePreferment != nil || canAddPreferment || hasTemperatures
+    }
+
+    var supportingAdjustments: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let preferment = effectivePreferment {
+                prefermentAdjustPanel(preferment: preferment)
+            } else if canAddPreferment {
+                addPrefermentPanel
+            }
+            if hasTemperatures {
+                temperatureAdjustPanel
+            }
+        }
+    }
+
+    var quantityControl: some View {
+        HStack(spacing: 2) {
+            Text("Quantity")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Button {
+                quantity = max(1, quantity - 1)
+            } label: {
+                Image(systemName: "minus")
+            }
+            .buttonStyle(BatchStepperButtonStyle())
+            .disabled(quantity <= 1)
+            .accessibilityLabel("Decrease quantity")
+
+            TextField("1", value: quantityBinding, format: .number)
+                .keyboardType(.numberPad)
+                .modifier(BatchNumberFieldStyle())
+                .frame(width: max(44, batchQuantityFieldWidth))
+                .accessibilityLabel("Quantity")
+                .accessibilityIdentifier("doughCountField")
+
+            Button {
+                quantity = min(99, quantity + 1)
+            } label: {
+                Image(systemName: "plus")
+            }
+            .buttonStyle(BatchStepperButtonStyle())
+            .disabled(quantity >= 99)
+            .accessibilityLabel("Increase quantity")
         }
     }
 
@@ -712,27 +823,6 @@ struct TabletBakeSessionView: View {
             get: { quantity },
             set: { quantity = min(99, max(1, $0)) }
         )
-    }
-
-    var totalBatchSizeCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Total Batch Size")
-                .font(.caption)
-                .textCase(.uppercase)
-                .foregroundStyle(.secondary)
-            Text(weightFormatter.format(weight: totalBatchSize))
-                .font(.system(size: 42, weight: .bold, design: .rounded))
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-            Spacer()
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, minHeight: 190, alignment: .leading)
-        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color(.separator), lineWidth: 0.7)
-        }
     }
 
     var addPrefermentPanel: some View {
@@ -751,10 +841,10 @@ struct TabletBakeSessionView: View {
         }
     }
 
-    var prefermentAdjustPanel: some View {
+    func prefermentAdjustPanel(preferment: Preferment) -> some View {
         adjustPanel(title: {
             HStack {
-                Text(String(format: String(localized: "calculator.preferment.section_title", defaultValue: "Preferment: %@"), effectivePreferment?.name ?? ""))
+                Text(String(format: String(localized: "calculator.preferment.section_title", defaultValue: "Preferment: %@"), preferment.name))
                     .font(.headline)
                 Spacer()
                 Button(role: .destructive) {
@@ -766,60 +856,20 @@ struct TabletBakeSessionView: View {
                 .accessibilityIdentifier("removePrefermentButton")
             }
         }) {
-            if let preferment = effectivePreferment {
-                adjustInputRow(
-                    title: "Flour of Total",
-                    placeholder: preferment.flourPercentage,
-                    value: $prefermentTotalPercent,
-                    unit: percentFormatter.percentSymbol
-                )
-                ForEach(Array(preferment.ingredients.enumerated()), id: \.offset) { index, ingredient in
-                    if isWeightRecipe {
-                        adjustInputRow(
-                            title: ingredient.name,
-                            placeholder: ingredient.defaultWeight ?? 0,
-                            value: Binding(
-                                get: { prefermentIngredientWeights[index] },
-                                set: { prefermentIngredientWeights[index] = $0 }
-                            ),
-                            unit: String(localized: "unit.grams.short", defaultValue: "g")
-                        )
-                    } else if ingredient.isFlour {
-                        adjustReadOnlyRow(
-                            title: ingredient.name,
-                            value: percentFormatter.format(percent: ingredient.defaultPercentage)
-                        )
-                    } else {
-                        adjustInputRow(
-                            title: ingredient.name,
-                            placeholder: ingredient.defaultPercentage,
-                            value: Binding(
-                                get: { prefermentIngredientPercents[index] },
-                                set: { prefermentIngredientPercents[index] = $0 }
-                            ),
-                            unit: percentFormatter.percentSymbol
-                        )
-                    }
-                }
-            } else {
-                ContentUnavailableView("No Preferment", systemImage: "timer")
-                    .frame(maxWidth: .infinity, minHeight: 180)
-            }
-        }
-    }
-
-    var mainDoughAdjustPanel: some View {
-        adjustPanel(title: isWeightRecipe ? "Main Dough Weights" : "Main Dough") {
-            ForEach(Array(currentRecipe.ingredients.enumerated()), id: \.offset) { index, ingredient in
-                if ingredient.extraAmount != nil || pendingRemovedYeastName == ingredient.name {
-                    EmptyView()
-                } else if isWeightRecipe {
+            adjustInputRow(
+                title: "Flour of Total",
+                placeholder: preferment.flourPercentage,
+                value: $session.prefermentTotalPercent,
+                unit: percentFormatter.percentSymbol
+            )
+            ForEach(Array(preferment.ingredients.enumerated()), id: \.offset) { index, ingredient in
+                if isWeightRecipe {
                     adjustInputRow(
                         title: ingredient.name,
                         placeholder: ingredient.defaultWeight ?? 0,
                         value: Binding(
-                            get: { ingredientWeights[index] },
-                            set: { ingredientWeights[index] = $0 }
+                            get: { session.prefermentIngredientWeights[index] },
+                            set: { session.prefermentIngredientWeights[index] = $0 }
                         ),
                         unit: String(localized: "unit.grams.short", defaultValue: "g")
                     )
@@ -833,8 +883,43 @@ struct TabletBakeSessionView: View {
                         title: ingredient.name,
                         placeholder: ingredient.defaultPercentage,
                         value: Binding(
-                            get: { ingredientPercents[index] },
-                            set: { ingredientPercents[index] = $0 }
+                            get: { session.prefermentIngredientPercents[index] },
+                            set: { session.prefermentIngredientPercents[index] = $0 }
+                        ),
+                        unit: percentFormatter.percentSymbol
+                    )
+                }
+            }
+        }
+    }
+
+    var mainDoughAdjustPanel: some View {
+        adjustPanel(title: isWeightRecipe ? "Main Dough Weights" : "Main Dough") {
+            ForEach(Array(currentRecipe.ingredients.enumerated()), id: \.offset) { index, ingredient in
+                if ingredient.extraAmount != nil || session.pendingRemovedYeastName == ingredient.name {
+                    EmptyView()
+                } else if isWeightRecipe {
+                    adjustInputRow(
+                        title: ingredient.name,
+                        placeholder: ingredient.defaultWeight ?? 0,
+                        value: Binding(
+                            get: { session.ingredientWeights[index] },
+                            set: { session.ingredientWeights[index] = $0 }
+                        ),
+                        unit: String(localized: "unit.grams.short", defaultValue: "g")
+                    )
+                } else if ingredient.isFlour {
+                    adjustReadOnlyRow(
+                        title: ingredient.name,
+                        value: percentFormatter.format(percent: ingredient.defaultPercentage)
+                    )
+                } else {
+                    adjustInputRow(
+                        title: ingredient.name,
+                        placeholder: ingredient.defaultPercentage,
+                        value: Binding(
+                            get: { session.ingredientPercents[index] },
+                            set: { session.ingredientPercents[index] = $0 }
                         ),
                         unit: percentFormatter.percentSymbol
                     )
@@ -842,22 +927,23 @@ struct TabletBakeSessionView: View {
             }
 
             if hasAdditionalIngredients {
-                Divider()
                 Text("Additional Ingredients")
                     .font(.caption)
                     .textCase(.uppercase)
                     .foregroundStyle(.secondary)
-                    .padding(.top, 2)
+                    .padding(.top, 10)
                 ForEach(Array(currentRecipe.ingredients.enumerated()), id: \.offset) { index, ingredient in
-                    if let amount = ingredient.extraAmount, let unit = ingredient.extraUnit {
+                    if ingredient.extraUnit == Ingredient.unmeasuredExtraUnit {
+                        adjustReadOnlyRow(title: ingredient.name, value: "")
+                    } else if let amount = ingredient.extraAmount, let unit = ingredient.extraUnit {
                         adjustInputRow(
                             title: ingredient.name,
                             placeholder: amount,
                             value: Binding(
-                                get: { extraIngredientAmounts[index] },
-                                set: { extraIngredientAmounts[index] = $0 }
+                                get: { session.extraIngredientAmounts[index] },
+                                set: { session.extraIngredientAmounts[index] = $0 }
                             ),
-                            unit: VolumeUnitFormatter.label(unit: unit, amount: extraIngredientAmounts[index] ?? amount)
+                            unit: VolumeUnitFormatter.label(unit: unit, amount: session.extraIngredientAmounts[index] ?? amount)
                         )
                     }
                 }
@@ -867,38 +953,33 @@ struct TabletBakeSessionView: View {
 
     var temperatureAdjustPanel: some View {
         adjustPanel(title: "Temperature") {
-            if hasTemperatures {
-                ForEach(Array(currentRecipe.ingredients.enumerated()), id: \.offset) { index, ingredient in
-                    if let temperature = ingredient.temperature, pendingRemovedYeastName != ingredient.name {
+            ForEach(Array(currentRecipe.ingredients.enumerated()), id: \.offset) { index, ingredient in
+                if let temperature = ingredient.temperature, session.pendingRemovedYeastName != ingredient.name {
+                    adjustInputRow(
+                        title: ingredient.name,
+                        placeholder: temperature.value,
+                        value: Binding(
+                            get: { session.ingredientTemps[index] },
+                            set: { session.ingredientTemps[index] = $0 }
+                        ),
+                        unit: settings.preferredTemp().localizedSymbol
+                    )
+                }
+            }
+            if let preferment = effectivePreferment {
+                ForEach(Array(preferment.ingredients.enumerated()), id: \.offset) { index, ingredient in
+                    if let temperature = ingredient.temperature {
                         adjustInputRow(
-                            title: ingredient.name,
+                            title: "\(preferment.name) – \(ingredient.name)",
                             placeholder: temperature.value,
                             value: Binding(
-                                get: { ingredientTemps[index] },
-                                set: { ingredientTemps[index] = $0 }
+                                get: { session.ingredientTemps[1000 + index] },
+                                set: { session.ingredientTemps[1000 + index] = $0 }
                             ),
                             unit: settings.preferredTemp().localizedSymbol
                         )
                     }
                 }
-                if let preferment = effectivePreferment {
-                    ForEach(Array(preferment.ingredients.enumerated()), id: \.offset) { index, ingredient in
-                        if let temperature = ingredient.temperature {
-                            adjustInputRow(
-                                title: "\(preferment.name) – \(ingredient.name)",
-                                placeholder: temperature.value,
-                                value: Binding(
-                                    get: { ingredientTemps[1000 + index] },
-                                    set: { ingredientTemps[1000 + index] = $0 }
-                                ),
-                                unit: settings.preferredTemp().localizedSymbol
-                            )
-                        }
-                    }
-                }
-            } else {
-                ContentUnavailableView("No Temperatures", systemImage: "thermometer.medium")
-                    .frame(maxWidth: .infinity, minHeight: 180)
             }
         }
     }
@@ -911,13 +992,14 @@ struct TabletBakeSessionView: View {
         @ViewBuilder title: () -> TitleContent,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 6) {
             title()
-            content()
-            Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 0) {
+                content()
+            }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, minHeight: 280, alignment: .topLeading)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 8))
         .overlay {
             RoundedRectangle(cornerRadius: 8)
@@ -927,7 +1009,7 @@ struct TabletBakeSessionView: View {
 
     func adjustInputRow(title: String, placeholder: Double, value: Binding<Double?>, unit: String) -> some View {
         VStack(spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
+            HStack(spacing: 10) {
                 Text(title)
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -941,13 +1023,14 @@ struct TabletBakeSessionView: View {
                     .keyboardType(.decimalPad)
                     .textFieldStyle(.plain)
                     .frame(width: 70)
-                    .padding(.vertical, 5)
                     .padding(.horizontal, 7)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 6))
-                    .overlay {
+                    .frame(minHeight: 44)
+                    .background {
                         RoundedRectangle(cornerRadius: 6)
-                            .stroke(Color(.separator), lineWidth: 0.5)
+                            .fill(Color(.secondarySystemGroupedBackground))
+                            .padding(.vertical, 6)
                     }
+                    .accessibilityLabel(title)
                     Text(unit)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -955,7 +1038,8 @@ struct TabletBakeSessionView: View {
                 }
                 .environment(\.layoutDirection, .leftToRight)
             }
-            .padding(.vertical, 10)
+            .font(.subheadline)
+            .frame(minHeight: 44)
             Divider()
         }
     }
@@ -970,54 +1054,42 @@ struct TabletBakeSessionView: View {
                     .fontWeight(.semibold)
                     .foregroundStyle(.secondary)
             }
-            .padding(.vertical, 10)
+            .font(.subheadline)
+            .frame(minHeight: 44)
             Divider()
         }
     }
 
-    var singleBatchSizeCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Single Batch Size")
-                .font(.caption)
-                .textCase(.uppercase)
+    var singleBatchSizeControl: some View {
+        HStack(spacing: 2) {
+            Text("Each")
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                TextField("\(Int(currentRecipe.defaultWeight))",
-                          value: $singleBatchSize,
+                .accessibilityHidden(true)
+            TabletRepeatButton(systemImage: "minus") {
+                decrementSingleBatchSize()
+            }
+            .accessibilityLabel("Decrease single batch size")
+
+            HStack(spacing: 2) {
+                TextField(currentRecipe.defaultWeight.formatted(.number),
+                          value: $session.singleDoughWeight,
                           format: .number)
-                .font(.system(size: 42, weight: .bold, design: .rounded))
-                .keyboardType(.decimalPad)
-                .textFieldStyle(.plain)
-                .frame(minWidth: 80)
-                .padding(.vertical, 6)
-                .padding(.horizontal, 10)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 6))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(Color(.separator), lineWidth: 0.5)
-                }
+                    .keyboardType(.decimalPad)
+                    .modifier(BatchNumberFieldStyle())
+                    .frame(width: batchWeightFieldWidth)
+                    .accessibilityLabel("Single Batch Size")
+                    .accessibilityIdentifier("singleBatchSizeField")
                 Text(String(localized: "unit.grams.short", defaultValue: "g"))
-                    .font(.title2.bold())
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             .environment(\.layoutDirection, .leftToRight)
-            Spacer()
-            HStack(spacing: 10) {
-                TabletRepeatButton(systemImage: "minus", isProminent: false) {
-                    decrementSingleBatchSize()
-                }
 
-                TabletRepeatButton(systemImage: "plus", isProminent: true) {
-                    incrementSingleBatchSize()
-                }
+            TabletRepeatButton(systemImage: "plus") {
+                incrementSingleBatchSize()
             }
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, minHeight: 190, alignment: .leading)
-        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color(.separator), lineWidth: 0.7)
+            .accessibilityLabel("Increase single batch size")
         }
     }
 
@@ -1076,17 +1148,17 @@ struct TabletBakeSessionView: View {
 
     func measuredIngredients() -> [MeasuredIngredient] {
         currentRecipe.ingredients.enumerated().compactMap { index, ingredient in
-            if let pendingRemovedYeastName, ingredient.name == pendingRemovedYeastName { return nil }
+            if session.pendingRemovedYeastName == ingredient.name { return nil }
             var temperature = ingredient.temperature
-            if let rawTemp = ingredientTemps[index] {
+            if let rawTemp = session.ingredientTemps[index] {
                 temperature = Temperature(value: rawTemp, measurement: settings.preferredTemp())
             }
             return MeasuredIngredient(
                 ingredient: ingredient,
-                percent: ingredientPercents[index] ?? ingredient.defaultPercentage,
+                percent: session.ingredientPercents[index] ?? ingredient.defaultPercentage,
                 temperature: temperature,
-                weight: ingredientWeights[index] ?? ingredient.defaultWeight,
-                extraAmountOverride: extraIngredientAmounts[index]
+                weight: session.ingredientWeights[index] ?? ingredient.defaultWeight,
+                extraAmountOverride: session.extraIngredientAmounts[index]
             )
         }
     }
@@ -1096,73 +1168,71 @@ struct TabletBakeSessionView: View {
         return MeasuredPreferment(
             ingredients: preferment.ingredients.enumerated().map { index, ingredient in
                 var temperature = ingredient.temperature
-                if let rawTemp = ingredientTemps[1000 + index] {
+                if let rawTemp = session.ingredientTemps[1000 + index] {
                     temperature = Temperature(value: rawTemp, measurement: settings.preferredTemp())
                 }
                 return MeasuredIngredient(
                     ingredient: ingredient,
-                    percent: prefermentIngredientPercents[index] ?? ingredient.defaultPercentage,
+                    percent: session.prefermentIngredientPercents[index] ?? ingredient.defaultPercentage,
                     temperature: temperature,
-                    weight: prefermentIngredientWeights[index] ?? ingredient.defaultWeight
+                    weight: session.prefermentIngredientWeights[index] ?? ingredient.defaultWeight
                 )
             },
             name: preferment.name,
-            flourPercentage: prefermentTotalPercent ?? preferment.flourPercentage
+            flourPercentage: session.prefermentTotalPercent ?? preferment.flourPercentage
         )
     }
 
     func saveBatchSettings() {
-        UserDefaults.standard.set(max(quantity, 1), forKey: TabletBakeSessionKeys.quantity(for: recipe))
-        UserDefaults.standard.set(singleBatchSize, forKey: TabletBakeSessionKeys.singleBatchSize(for: recipe))
+        UserDefaults.standard.set(quantity, forKey: TabletBakeSessionKeys.quantity(for: currentRecipe))
+        UserDefaults.standard.set(singleBatchSize, forKey: TabletBakeSessionKeys.singleBatchSize(for: currentRecipe))
     }
 
     func saveNote() {
-        let text = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = session.noteText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         do {
             try store.addNote(text, to: currentRecipe)
-            noteText = ""
+            session.noteText = ""
+            showingSessionNote = false
         } catch {
-            calculationError = String(localized: "calculated.error.save_note", defaultValue: "Could not save this note.")
+            noteSaveError = String(localized: "calculated.error.save_note", defaultValue: "Could not save this note.")
         }
     }
 
     /// Undoes a preferment added earlier this session, or - for the recipe's
     /// actual stored preferment - marks it removed for this session.
     func removePreferment() {
-        if pendingPreferment != nil {
-            pendingPreferment = nil
-            pendingRemovedYeastName = nil
+        if session.pendingPreferment != nil {
+            session.pendingPreferment = nil
+            session.pendingRemovedYeastName = nil
         } else {
-            prefermentRemoved = true
+            session.prefermentRemoved = true
         }
         resetPrefermentSessionOverrides()
     }
 
     func resetPrefermentSessionOverrides() {
-        prefermentIngredientPercents = [:]
-        prefermentIngredientWeights = [:]
-        prefermentTotalPercent = nil
+        session.prefermentIngredientPercents = [:]
+        session.prefermentIngredientWeights = [:]
+        session.prefermentTotalPercent = nil
         calculate()
     }
 
     func currentOverrides() -> CalculatorOverrides {
         CalculatorOverrides(
-            ingredientPercents: ingredientPercents,
-            ingredientWeights: ingredientWeights,
-            ingredientTemps: ingredientTemps,
-            prefermentIngredientPercents: prefermentIngredientPercents,
-            prefermentIngredientWeights: prefermentIngredientWeights,
-            prefermentTotalPercent: prefermentTotalPercent,
-            // `singleBatchSize` always holds a value (it's seeded from the recipe's default
-            // weight or a previously-saved batch size), unlike iPhone's optional field - only
-            // treat it as an override when it actually diverges from the recipe's own default.
+            ingredientPercents: session.ingredientPercents,
+            ingredientWeights: session.ingredientWeights,
+            ingredientTemps: session.ingredientTemps,
+            prefermentIngredientPercents: session.prefermentIngredientPercents,
+            prefermentIngredientWeights: session.prefermentIngredientWeights,
+            prefermentTotalPercent: session.prefermentTotalPercent,
             singleDoughWeight: singleBatchSize == currentRecipe.defaultWeight ? nil : singleBatchSize,
-            extraIngredientAmounts: extraIngredientAmounts,
+            extraIngredientAmounts: session.extraIngredientAmounts,
             temperatureMeasurement: settings.preferredTemp(),
-            pendingPreferment: pendingPreferment,
-            pendingRemovedYeastName: pendingRemovedYeastName,
-            prefermentRemoved: prefermentRemoved
+            pendingPreferment: session.pendingPreferment,
+            pendingRemovedYeastName: session.pendingRemovedYeastName,
+            prefermentRemoved: session.prefermentRemoved
         )
     }
 
@@ -1173,9 +1243,9 @@ struct TabletBakeSessionView: View {
             // These are now baked into the stored recipe `currentRecipe` resolves to - clear
             // them so a later "Remove" tap treats the (now real) preferment as stored rather
             // than as an undo of this already-committed pending add.
-            pendingPreferment = nil
-            pendingRemovedYeastName = nil
-            prefermentRemoved = false
+            session.pendingPreferment = nil
+            session.pendingRemovedYeastName = nil
+            session.prefermentRemoved = false
         } catch {
             calculationError = String(localized: "calculated.error.set_default", defaultValue: "Could not update this recipe's default values.")
         }

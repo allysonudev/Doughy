@@ -201,4 +201,28 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(DensityUnit.systemDefault(for: .tablespoon, in: .metric), .milliliter)
         XCTAssertEqual(DensityUnit.systemDefault(for: .teaspoon,   in: .metric), .milliliter)
     }
+
+    // MARK: - Shared ingredient unit cycle
+
+    func testIngredientUnitCycleOffersGramsAndVolumesForKnownIngredient() {
+        let units = IngredientUnitCycle.units(for: "Water", grams: 240, system: .imperial)
+
+        XCTAssertEqual(units?.first, "grams")
+        XCTAssertTrue(units?.contains(DensityUnit.cup.rawValue) == true)
+    }
+
+    func testIngredientUnitCycleRejectsUnknownIngredientWithoutCustomConversion() {
+        XCTAssertNil(IngredientUnitCycle.units(
+            for: "Unit Cycle Unknown Test Ingredient",
+            grams: 100,
+            system: .imperial
+        ))
+    }
+
+    func testIngredientUnitCycleUsesBakerFriendlyFractions() {
+        let amount = IngredientUnitCycle.formatVolumeAmount(1.49)
+
+        XCTAssertEqual(amount.display, "1 1/2")
+        XCTAssertEqual(amount.snapped, 1.5, accuracy: 0.0001)
+    }
 }

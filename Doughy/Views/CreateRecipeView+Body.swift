@@ -86,7 +86,7 @@ extension CreateRecipeView {
             } message: {
                 Text(String(localized: "create.scan.camera.pages.message", defaultValue: "Take photos in recipe order. Doughy will read them together."))
             }
-            .sheet(isPresented: $showWebsiteImportSheet) {
+            .sheet(isPresented: $showWebsiteImportSheet, onDismiss: scheduleConversionReview) {
                 WebsiteRecipeImportView(initialURL: websiteImportSheetInitialURL) {
                     showWebsiteImportSheet = false
                     websiteImportSheetInitialURL = nil
@@ -95,6 +95,12 @@ extension CreateRecipeView {
                     websiteImportSheetInitialURL = nil
                     applyWebsiteDraft(draft)
                 }
+            }
+            .sheet(item: $conversionSheetData) { data in
+                extraIngredientConversionSheet(for: data)
+            }
+            .sheet(item: $conversionReview) { review in
+                UnknownIngredientConversionSheet(ingredients: review.ingredients, onContinue: applyConversionReview)
             }
             .alert("Save Error", isPresented: Binding(
                 get: { saveError != nil },
@@ -111,29 +117,6 @@ extension CreateRecipeView {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(scanError ?? "")
-            }
-            .alert("Unknown Ingredient", isPresented: Binding(
-                get: { activeConversion != nil },
-                set: { if !$0 { activeConversion = nil; scheduleNextScanPrompt(after: 0.4) } }
-            )) {
-                TextField(String(
-                    format: String(localized: "create.unknown_ingredient.grams_per_unit", defaultValue: "Grams per %@"),
-                    activeConversion.map { VolumeUnitFormatter.label(unit: $0.unit, amount: 1) }
-                        ?? String(localized: "create.unknown_ingredient.unit_fallback", defaultValue: "unit")
-                ),
-                          text: $conversionGramsText)
-                    .keyboardType(.decimalPad)
-                Button("Save & Use") { resolveConversionPrompt(useGrams: true) }
-                Button("Keep Original Unit", role: .cancel) { resolveConversionPrompt(useGrams: false) }
-            } message: {
-                if let pending = activeConversion {
-                    Text(String(
-                        format: String(localized: "create.unknown_ingredient.message", defaultValue: "We don't have a gram conversion for \"%@\" (%@). If you know how many grams are in one %@, enter it to use it now and remember it for future scans."),
-                        pending.name,
-                        VolumeUnitFormatter.format(amount: pending.amount, unit: pending.unit),
-                        VolumeUnitFormatter.label(unit: pending.unit, amount: 1)
-                    ))
-                }
             }
             .sheet(isPresented: $showMoveStepAlert, onDismiss: {
                 moveStepIndex = nil
@@ -209,28 +192,53 @@ extension CreateRecipeView {
     }
 
     var usesStudioStart: Bool {
-        horizontalSizeClass == .regular && editingRecipe == nil && copyingRecipe == nil && inputMode == nil
+        horizontalSizeClass == .regular && startsAtModeSelection && navPath.isEmpty
     }
 
     var usesRecipeStudio: Bool {
-        horizontalSizeClass == .regular && (editingRecipe != nil || copyingRecipe != nil || inputMode != nil)
+        horizontalSizeClass == .regular && !usesStudioStart
+    }
+
+    var startsAtModeSelection: Bool {
+        editingRecipe == nil && copyingRecipe == nil
+    }
+
+    var selectedStudioStep: CreateStep {
+        get { navPath.last ?? .details }
+        nonmutating set {
+            // The compact wizard uses the same path, including its back stack.
+            var steps: [CreateStep] = startsAtModeSelection ? [.details] : []
+            switch newValue {
+            case .scanReview:
+                steps = [.scanReview]
+            case .details:
+                break
+            case .preferment:
+                steps.append(.preferment)
+            case .ingredients, .preview:
+                if containsPreferment { steps.append(.preferment) }
+                steps.append(.ingredients)
+                if newValue == .preview { steps.append(.preview) }
+            }
+            navPath = steps
+        }
     }
 
     var tabletModeSelectionStudio: some View {
         NavigationStack {
             GeometryReader { proxy in
-                let usesPortraitLayout = tabletStudioUsesPortraitLayout(proxy.size)
+                let showsPreviewPane = proxy.size.width >= 1000
 
                 HStack(spacing: 0) {
                     studioStartOutline
-                        .frame(width: usesPortraitLayout ? 190 : 220)
+                        .frame(width: studioOutlineWidth(for: proxy.size.width))
 
                     PaneDivider()
 
-                    studioStartEditor(showsCompactAction: usesPortraitLayout)
+                    studioStartEditor(showsCompactAction: !showsPreviewPane)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    if !usesPortraitLayout {
+                    if showsPreviewPane {
                         PaneDivider()
 
                         studioStartPreviewPane
@@ -307,13 +315,14 @@ extension CreateRecipeView {
             .padding(.vertical, 18)
             .background(Color(.systemBackground))
 
-            VStack(alignment: .leading, spacing: 14) {
-                ForEach(StudioStartOption.allCases, id: \.self) { option in
-                    studioStartOptionButton(option)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(StudioStartOption.allCases, id: \.self) { option in
+                        studioStartOptionButton(option)
+                    }
                 }
-                Spacer()
+                .padding(24)
             }
-            .padding(24)
 
             if showsCompactAction {
                 Divider()
@@ -521,11 +530,11 @@ extension CreateRecipeView {
     var tabletRecipeStudio: some View {
         NavigationStack {
             GeometryReader { proxy in
-                let usesPortraitLayout = tabletStudioUsesPortraitLayout(proxy.size)
+                let showsSourcePane = proxy.size.width >= 1000 && showsStudioSourcePane
 
                 HStack(spacing: 0) {
-                    studioOutline(showsLandscapeHint: usesPortraitLayout)
-                        .frame(width: usesPortraitLayout ? 190 : 220)
+                    studioOutline
+                        .frame(width: studioOutlineWidth(for: proxy.size.width))
 
                     PaneDivider()
 
@@ -533,7 +542,7 @@ extension CreateRecipeView {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .scrollsUnderHomeIndicator()
 
-                    if !usesPortraitLayout && showsStudioSourcePane {
+                    if showsSourcePane {
                         PaneDivider()
 
                         studioPreviewPane
@@ -565,9 +574,6 @@ extension CreateRecipeView {
                 }
             }
         }
-        .sheet(item: $conversionSheetData) { data in
-            extraIngredientConversionSheet(for: data)
-        }
         .onChange(of: inputMode) { oldValue, newValue in
             guard let oldValue, let newValue, oldValue != newValue else { return }
             resetModeSpecificDraftFields()
@@ -597,8 +603,8 @@ extension CreateRecipeView {
         !sourcePhotoImages.isEmpty
     }
 
-    func tabletStudioUsesPortraitLayout(_ size: CGSize) -> Bool {
-        size.width < size.height
+    func studioOutlineWidth(for availableWidth: CGFloat) -> CGFloat {
+        min(220, availableWidth * 0.28)
     }
 
     var studioTitle: String {
@@ -609,7 +615,7 @@ extension CreateRecipeView {
             : String(localized: "create.title.new", defaultValue: "New Recipe")
     }
 
-    func studioOutline(showsLandscapeHint: Bool) -> some View {
+    var studioOutline: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(studioTitle)
@@ -646,12 +652,12 @@ extension CreateRecipeView {
                     Button {
                         showSourcePhotoViewer = true
                     } label: {
-                        studioScanStatusCard(showsLandscapeHint: showsLandscapeHint)
+                        studioScanStatusCard
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("studioSourcePhotoButton")
                 } else {
-                    studioScanStatusCard(showsLandscapeHint: false)
+                    studioScanStatusCard
                 }
             }
         }
@@ -659,7 +665,7 @@ extension CreateRecipeView {
         .paneBackground(Color(.systemBackground))
     }
 
-    func studioScanStatusCard(showsLandscapeHint: Bool) -> some View {
+    var studioScanStatusCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Scan Review")
                 .font(.caption)
@@ -682,12 +688,6 @@ extension CreateRecipeView {
             if !sourcePhotoImages.isEmpty {
                 Label(sourcePhotoImages.count == 1 ? "Source photo attached" : "\(sourcePhotoImages.count) source photos attached", systemImage: "photo.on.rectangle")
                     .font(.subheadline)
-            }
-            if showsLandscapeHint {
-                Label("Rotate to landscape to compare with the source images.", systemImage: "rotate.right")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(12)
@@ -892,7 +892,7 @@ extension CreateRecipeView {
         case .scanReview:
             applyNameChoices()
             applyUncertainIngredients()
-            scheduleNextScanPrompt()
+            scheduleConversionReview()
             selectedStudioStep = .details
         case .details:
             selectedStudioStep = containsPreferment ? .preferment : .ingredients
@@ -935,18 +935,16 @@ extension CreateRecipeView {
         }
         modeBeforeReturningToStudioStart = inputMode
         inputMode = nil
-        selectedStudioStep = .details
+        navPath = []
     }
 
     var navigationStack: some View {
         NavigationStack(path: $navPath) {
             Group {
-                if editingRecipe != nil {
-                    detailsForm
-                } else if copyingRecipe != nil {
-                    detailsForm
-                } else {
+                if startsAtModeSelection {
                     modeSelectionPage
+                } else {
+                    detailsForm
                 }
             }
             .navigationDestination(for: CreateStep.self) { step in

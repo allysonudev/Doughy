@@ -10,6 +10,7 @@ struct RecipeListView: View {
     @Environment(CollectionAppearanceStore.self) var appearanceStore
     @State var showingCreate = false
     @State var editingRecipe: RecipeWrapper?
+    @State var editingActiveRecipe = false
     @State var copyingRecipe: RecipeWrapper?
     @State var sharingRecipe: RecipeWrapper?
     @State var historyRecipe: RecipeWrapper?
@@ -27,8 +28,9 @@ struct RecipeListView: View {
     @State var showingNewUserOnboarding = false
     @State var showingWhatsNew = false
     @State var selectedRecipe: RecipeWrapper?
+    @State var bakeSession = RecipeBakeSession()
     @State var showingTabletLibrary = false
-    @State var pendingTabletLibraryCollectionReveal: String?
+    @State private var pendingTabletLibraryCollectionReveal: TabletCollectionReveal?
     @State var tabletCollectionVisibleSections: [String: TabletCollectionVisibleSection] = [:]
     @State var appliedRecipeSearchText = ""
     @State var isRecipeSearchFocused = false
@@ -56,8 +58,11 @@ struct RecipeListView: View {
                 .environment(store)
                 .environment(appearanceStore)
         }
-        .fullScreenCover(item: $editingRecipe, onDismiss: { store.refresh() }) { wrapper in
-            CreateRecipeView(editingRecipe: wrapper.recipe, onSave: openSavedRecipe)
+        .fullScreenCover(item: $editingRecipe, onDismiss: {
+            editingActiveRecipe = false
+            store.refresh()
+        }) { wrapper in
+            CreateRecipeView(editingRecipe: wrapper.recipe, onSave: finishEditingRecipe)
                 .environment(store)
                 .environment(appearanceStore)
         }
@@ -76,20 +81,7 @@ struct RecipeListView: View {
             }
             .environment(store)
         }
-        .sheet(isPresented: Binding(
-            get: { showingSettings && horizontalSizeClass != .regular },
-            set: { if !$0 { showingSettings = false } }
-        )) {
-            NavigationStack {
-                SettingsView(showsCloseButton: true)
-            }
-            .environment(store)
-            .environment(appearanceStore)
-        }
-        .fullScreenCover(isPresented: Binding(
-            get: { showingSettings && horizontalSizeClass == .regular },
-            set: { if !$0 { showingSettings = false } }
-        )) {
+        .fullScreenCover(isPresented: $showingSettings) {
             SettingsView(showsCloseButton: true)
                 .environment(store)
                 .environment(appearanceStore)
@@ -112,6 +104,15 @@ struct RecipeListView: View {
             openPendingWebsiteImportIfNeeded()
             openPendingScanShortcutIfNeeded()
             restoreTabletSelectionIfNeeded()
+        }
+        .onChange(of: horizontalSizeClass) { _, sizeClass in
+            if sizeClass == .regular {
+                restoreTabletSelectionIfNeeded()
+            } else {
+                showingTabletLibrary = false
+                pendingTabletLibraryCollectionReveal = nil
+                isRecipeSearchFocused = false
+            }
         }
         .onChange(of: store.collections.map(\.name)) { _, names in
             restoreTabletSelectionIfNeeded()
@@ -155,13 +156,11 @@ struct RecipeListView: View {
     }
 
     var phoneContent: some View {
-        NavigationStack(path: $path) {
+        NavigationStack(path: Binding(get: { path }, set: updateCompactPath)) {
             mainContent
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        NavigationLink {
-                            SettingsView()
-                        } label: {
+                        Button { showingSettings = true } label: {
                             Image(systemName: "gearshape")
                         }
                         .accessibilityLabel("Settings")
@@ -178,53 +177,84 @@ struct RecipeListView: View {
                     appliedSearchText: $appliedRecipeSearchText
                 )
                 .navigationDestination(for: RecipeWrapper.self) { wrapper in
-                    CalculatorView(recipe: wrapper.recipe)
+                    CalculatorView(
+                        recipe: wrapper.recipe,
+                        session: bakeSession,
+                        onEdit: editActiveRecipe,
+                        onCopy: { copyingRecipe = RecipeWrapper(recipe: $0) },
+                        onShare: { sharingRecipe = RecipeWrapper(recipe: $0) }
+                    )
+                    .id(wrapper.id)
                 }
         }
     }
 
     var tabletContent: some View {
-        HStack(spacing: 0) {
-            tabletRail
-                .zIndex(1)
-            if showingTabletLibrary {
-                tabletRecipeList
-                    .frame(width: 320)
-                    .transition(.move(edge: .leading))
-                    .zIndex(0)
-            }
-            PaneDivider()
-            // GeometryReader accepts whatever width is left over, so the session pane can
-            // never force the HStack wider than the screen. Without it, opening the 320pt
-            // library on narrower layouts (portrait, Stage Manager) makes the HStack
-            // overflow and re-center, shoving the rail off the left edge.
-            GeometryReader { proxy in
-                Group {
-                    if let wrapper = selectedRecipe ?? firstRecipeWrapper {
-                        TabletBakeSessionView(
-                            recipe: wrapper.recipe,
-                            onEdit: { editingRecipe = wrapper },
-                            onCopy: { copyingRecipe = wrapper },
-                            onShare: { sharingRecipe = wrapper },
-                            onHistory: { historyRecipe = wrapper }
-                        )
-                            .id(wrapper.id)
-                    } else {
-                        ContentUnavailableView(
-                            "No Recipes",
-                            systemImage: "fork.knife",
-                            description: Text("Tap + to create your first recipe.")
-                        )
-                    }
+        GeometryReader { proxy in
+            let libraryWidth = min(320, max(0, proxy.size.width - 78))
+            let fitsInlineLibrary = proxy.size.width >= 980
+            HStack(spacing: 0) {
+                tabletRail
+                    .zIndex(2)
+                if showingTabletLibrary && fitsInlineLibrary {
+                    tabletLibraryPane(width: libraryWidth)
                 }
-                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+                PaneDivider()
+                GeometryReader { sessionArea in
+                    ZStack(alignment: .leading) {
+                        if let wrapper = selectedRecipe {
+                            tabletSession(for: wrapper)
+                                .accessibilityHidden(showingTabletLibrary && !fitsInlineLibrary)
+                                .ignoresKeyboardSafeArea(isRecipeSearchFocused)
+                        } else {
+                            ContentUnavailableView(
+                                "No Recipes",
+                                systemImage: "fork.knife",
+                                description: Text("Tap + to create your first recipe.")
+                            )
+                        }
+
+                        if showingTabletLibrary && !fitsInlineLibrary {
+                            Button {
+                                hideTabletLibrary()
+                            } label: {
+                                Color.black.opacity(0.24)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Close recipes")
+                            .transition(.opacity)
+                            tabletLibraryPane(width: libraryWidth)
+                                .zIndex(1)
+                        }
+                    }
+                    .frame(width: sessionArea.size.width, height: sessionArea.size.height)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .ignoresKeyboardSafeArea(isRecipeSearchFocused)
         }
         // Explicit: iPadOS 26 doesn't reliably auto-extend `.background(_:)` colors
         // into the safe areas, which left a hairline of window background on screen edges.
         .background { Color(.systemGroupedBackground).ignoresSafeArea() }
+    }
+
+    func tabletLibraryPane(width: CGFloat) -> some View {
+        tabletRecipeList
+            .frame(width: width)
+            .transition(.move(edge: .leading))
+    }
+
+    func tabletSession(for wrapper: RecipeWrapper) -> some View {
+        let current = RecipeWrapper(recipe: bakeSession.currentRecipe(in: store, fallback: wrapper.recipe))
+        return TabletBakeSessionView(
+            recipe: wrapper.recipe,
+            session: bakeSession,
+            onEdit: { editActiveRecipe(current.recipe) },
+            onCopy: { copyingRecipe = current },
+            onShare: { sharingRecipe = current },
+            onHistory: { historyRecipe = current }
+        )
+        .id(wrapper.id)
     }
 
     func checkOnboarding() {
@@ -286,20 +316,60 @@ struct RecipeListView: View {
 
     func restoreTabletSelectionIfNeeded() {
         guard horizontalSizeClass == .regular, selectedRecipe == nil else { return }
-        if let saved = savedLastActiveRecipe() {
-            selectedRecipe = RecipeWrapper(recipe: saved)
-        } else {
-            selectedRecipe = firstRecipeWrapper
-        }
+        guard let wrapper = savedLastActiveRecipe().map(RecipeWrapper.init) ?? firstRecipeWrapper else { return }
+        setSelectedRecipe(wrapper, restoreBatchSettings: true)
+        path = [wrapper]
     }
 
     func select(recipe: any RecipeProtocol) {
-        selectedRecipe = RecipeWrapper(recipe: recipe)
+        let wrapper = RecipeWrapper(recipe: recipe)
+        setSelectedRecipe(wrapper, restoreBatchSettings: horizontalSizeClass == .regular)
+        path = [wrapper]
         saveLastActive(recipe: recipe)
+    }
+
+    func updateCompactPath(_ newPath: [RecipeWrapper]) {
+        if let wrapper = newPath.last, wrapper != path.last {
+            setSelectedRecipe(wrapper, restoreBatchSettings: false)
+        } else if newPath.isEmpty, !path.isEmpty {
+            selectedRecipe = nil
+        }
+        path = newPath
+    }
+
+    func setSelectedRecipe(_ wrapper: RecipeWrapper, restoreBatchSettings: Bool) {
+        guard selectedRecipe != wrapper else { return }
+        let session = RecipeBakeSession()
+        if restoreBatchSettings {
+            let defaults = UserDefaults.standard
+            let quantity = defaults.integer(forKey: TabletBakeSessionKeys.quantity(for: wrapper.recipe))
+            let size = defaults.double(forKey: TabletBakeSessionKeys.singleBatchSize(for: wrapper.recipe))
+            session.doughCount = quantity > 0 ? quantity : nil
+            session.singleDoughWeight = size > 0 ? size : nil
+        }
+        selectedRecipe = wrapper
+        bakeSession = session
     }
 
     func openSavedRecipe(_ recipe: any RecipeProtocol) {
         openRecipe(named: recipe.name, collection: recipe.collection)
+    }
+
+    func editActiveRecipe(_ recipe: any RecipeProtocol) {
+        editingActiveRecipe = true
+        editingRecipe = RecipeWrapper(recipe: recipe)
+    }
+
+    func finishEditingRecipe(_ recipe: any RecipeProtocol) {
+        guard editingActiveRecipe else {
+            openSavedRecipe(recipe)
+            return
+        }
+        bakeSession.resetIngredientAdjustmentsAfterEdit()
+        let wrapper = RecipeWrapper(recipe: recipe)
+        selectedRecipe = wrapper
+        path = [wrapper]
+        saveLastActive(recipe: recipe)
     }
 
     func openRecipe(named name: String, collection: String) {
@@ -307,16 +377,8 @@ struct RecipeListView: View {
         guard let recipe = store.collections
             .first(where: { $0.name == collection })?
             .recipes.first(where: { $0.name == name }) else { return }
-        let wrapper = RecipeWrapper(recipe: recipe)
-        selectedRecipe = wrapper
-        saveLastActive(recipe: recipe)
-        if horizontalSizeClass == .regular {
-            withAnimation(.snappy) {
-                showingTabletLibrary = false
-            }
-        } else {
-            path = [wrapper]
-        }
+        select(recipe: recipe)
+        hideTabletLibrary()
     }
 
     var firstRecipeWrapper: RecipeWrapper? {
@@ -355,25 +417,24 @@ struct RecipeListView: View {
         showingCreate = true
     }
 
-    func showTabletLibrary(for collectionName: String? = nil) {
-        if let collectionName {
-            pendingTabletLibraryCollectionReveal = collectionName
+    func showTabletLibrary(for collectionName: String) {
+        if showingTabletLibrary,
+           let recipe = filteredRecipeSections.first(where: { $0.id == collectionName })?.recipes.first {
+            select(recipe: recipe)
         }
+        pendingTabletLibraryCollectionReveal = TabletCollectionReveal(
+            collectionName: collectionName,
+            scrollIfVisible: showingTabletLibrary
+        )
         withAnimation(.snappy) {
             showingTabletLibrary = true
         }
     }
 
-    func handleTabletCollectionTap(_ collection: RecipeCollection) {
-        if showingTabletLibrary {
-            if activeTabletCollectionName != collection.name, let recipe = collection.recipes.first {
-                select(recipe: recipe)
-            }
-            withAnimation(.snappy) {
-                showingTabletLibrary = false
-            }
-        } else {
-            showTabletLibrary(for: collection.name)
+    func hideTabletLibrary() {
+        pendingTabletLibraryCollectionReveal = nil
+        withAnimation(.snappy) {
+            showingTabletLibrary = false
         }
     }
 
@@ -592,6 +653,8 @@ struct RecipeListView: View {
         }
         .padding(.vertical, 18)
         .frame(width: 78)
+        // The rail is beside the home indicator. Align its actions to the visible rail edges.
+        .ignoresSafeArea(.container, edges: .bottom)
         .paneBackground {
             Color.clear
                 .railGlassSurface()
@@ -600,10 +663,15 @@ struct RecipeListView: View {
 
     func tabletCollectionButton(for collection: RecipeCollection) -> some View {
         let isActive = activeTabletCollectionName == collection.name
+        let closesLibrary = showingTabletLibrary && isActive
         let label = DefaultLocalization.collectionName(collection.name)
 
         return Button {
-            handleTabletCollectionTap(collection)
+            if closesLibrary {
+                hideTabletLibrary()
+            } else {
+                showTabletLibrary(for: collection.name)
+            }
         } label: {
             CollectionAvatar(collection: collection.name, size: tabletRailCollectionIconSize)
                 .frame(width: tabletRailCollectionIconSize, height: tabletRailCollectionIconSize)
@@ -615,7 +683,7 @@ struct RecipeListView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
-        .accessibilityHint("Show \(label) recipes")
+        .accessibilityHint(closesLibrary ? Text("Close recipes") : Text("Show \(label) recipes"))
     }
 
     var tabletRecipeList: some View {
@@ -637,9 +705,7 @@ struct RecipeListView: View {
                                     let isSelected = isSelected(recipe)
                                     Button {
                                         select(recipe: recipe)
-                                        withAnimation(.snappy) {
-                                            showingTabletLibrary = false
-                                        }
+                                        hideTabletLibrary()
                                     } label: {
                                         tabletRecipeRow(recipe, isSelected: isSelected)
                                     }
@@ -726,6 +792,7 @@ struct RecipeListView: View {
                 }
                 .listStyle(.sidebar)
                 .contentMargins(.top, 10, for: .scrollContent)
+                .contentMargins(.horizontal, 12, for: .scrollContent)
                 .scrollContentBackground(.hidden)
                 .coordinateSpace(name: TabletRecipeListCoordinateSpace.name)
                 .paneBackground {
@@ -739,6 +806,13 @@ struct RecipeListView: View {
                         using: proxy,
                         in: geometry,
                         visibleSections: sections
+                    )
+                }
+                .onChange(of: pendingTabletLibraryCollectionReveal) {
+                    revealPendingTabletLibraryCollectionIfNeeded(
+                        using: proxy,
+                        in: geometry,
+                        visibleSections: tabletCollectionVisibleSections
                     )
                 }
             }
@@ -759,13 +833,18 @@ struct RecipeListView: View {
         in geometry: GeometryProxy,
         visibleSections: [String: TabletCollectionVisibleSection]
     ) {
-        guard let collectionName = pendingTabletLibraryCollectionReveal else { return }
-        guard !isTabletCollectionFullyVisible(collectionName, in: geometry, visibleSections: visibleSections) else {
-            pendingTabletLibraryCollectionReveal = nil
+        guard let reveal = pendingTabletLibraryCollectionReveal else { return }
+        pendingTabletLibraryCollectionReveal = nil
+        let collectionName = reveal.collectionName
+        guard filteredRecipeSections.contains(where: { $0.id == collectionName }),
+              reveal.scrollIfVisible || !isTabletCollectionFullyVisible(
+                  collectionName,
+                  in: geometry,
+                  visibleSections: visibleSections
+              ) else {
             return
         }
 
-        pendingTabletLibraryCollectionReveal = nil
         withAnimation(.snappy) {
             proxy.scrollTo(collectionName, anchor: UnitPoint(x: 0.5, y: 0.12))
         }
@@ -810,17 +889,6 @@ extension View {
         if #available(iOS 26.0, *) {
             self
                 .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
-        } else {
-            self.buttonBorderShape(.circle)
-        }
-    }
-
-    @ViewBuilder
-    func tabletProminentIconButtonChrome() -> some View {
-        if #available(iOS 26.0, *) {
-            self
-                .buttonStyle(.glassProminent)
                 .buttonBorderShape(.circle)
         } else {
             self.buttonBorderShape(.circle)
@@ -924,6 +992,11 @@ private enum TabletRecipeListCoordinateSpace {
     static let name = "tabletRecipeList"
 }
 
+private struct TabletCollectionReveal: Equatable {
+    let collectionName: String
+    let scrollIfVisible: Bool
+}
+
 struct TabletCollectionVisibleSection: Equatable {
     var header: CGRect?
     var rows: [String: CGRect]
@@ -967,7 +1040,13 @@ private struct RecipeListSearchModifier: ViewModifier {
     @Binding var appliedSearchText: String
     @Binding var isSearchFocused: Bool
     @FocusState private var searchFieldFocused: Bool
-    @State private var searchText = ""
+    @State private var searchText: String
+
+    init(appliedSearchText: Binding<String>, isSearchFocused: Binding<Bool>) {
+        _appliedSearchText = appliedSearchText
+        _isSearchFocused = isSearchFocused
+        _searchText = State(initialValue: appliedSearchText.wrappedValue)
+    }
 
     func body(content: Content) -> some View {
         content

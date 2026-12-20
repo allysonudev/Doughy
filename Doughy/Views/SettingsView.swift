@@ -303,6 +303,13 @@ struct SettingsView: View {
             aboutSection()
         }
         .navigationTitle("Settings")
+        .toolbar {
+            if showsCloseButton {
+                ToolbarItem(placement: .topBarLeading) {
+                    settingsCloseButton
+                }
+            }
+        }
     }
 
     private var tabletSettings: some View {
@@ -318,14 +325,6 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 320)
-            .toolbar {
-                if showsCloseButton {
-                    ToolbarItem(placement: .topBarLeading) {
-                        settingsCloseButton
-                    }
-                }
-            }
-            .toolbar(removing: .sidebarToggle)
         } detail: {
             NavigationStack {
                 ZStack {
@@ -342,12 +341,14 @@ struct SettingsView: View {
                 .animation(.easeInOut(duration: 0.2), value: selectedPane)
                 .toolbarBackground(Color(.systemGroupedBackground), for: .navigationBar)
                 .toolbarBackground(.visible, for: .navigationBar)
-                .toolbar(removing: .sidebarToggle)
+                .toolbar {
+                    if showsCloseButton {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            settingsCloseButton
+                        }
+                    }
+                }
             }
-        }
-        .onChange(of: settingsColumnVisibility) { _, visibility in
-            guard visibility != .all else { return }
-            settingsColumnVisibility = .all
         }
     }
 
@@ -422,7 +423,9 @@ struct SettingsView: View {
             if horizontalSizeClass == .regular {
                 tabletSettings
             } else {
-                compactSettingsForm
+                NavigationStack {
+                    compactSettingsForm
+                }
             }
         }
         .alert("Error", isPresented: Binding(

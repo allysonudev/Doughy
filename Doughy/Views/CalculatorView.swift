@@ -4,45 +4,67 @@
 
 import SwiftUI
 
+/// The active recipe's inputs and draft survive changes between compact and expanded layouts.
+@Observable
+final class RecipeBakeSession {
+    var mode: RecipeSessionMode = .recipe
+    var doughCount: Int?
+    var singleDoughWeight: Double?
+    var ingredientPercents: [Int: Double] = [:]
+    var extraIngredientAmounts: [Int: Double] = [:]
+    var ingredientTemps: [Int: Double] = [:]
+    var prefermentIngredientPercents: [Int: Double] = [:]
+    var ingredientWeights: [Int: Double] = [:]
+    var prefermentIngredientWeights: [Int: Double] = [:]
+    var prefermentTotalPercent: Double?
+    var ingredientDisplayUnits: [String: String] = [:]
+    var pendingPreferment: Preferment?
+    var pendingRemovedYeastName: String?
+    var prefermentRemoved = false
+    var noteText = ""
+    var lastSavedNoteText: String?
+    var tweakText: String?
+
+    func currentRecipe(in store: RecipeStore, fallback recipe: any RecipeProtocol) -> any RecipeProtocol {
+        return store.collections
+            .first { $0.name == recipe.collection }?
+            .recipes.first { $0.name == recipe.name } ?? recipe
+    }
+
+    func resetIngredientAdjustmentsAfterEdit() {
+        ingredientPercents = [:]
+        extraIngredientAmounts = [:]
+        ingredientTemps = [:]
+        prefermentIngredientPercents = [:]
+        ingredientWeights = [:]
+        prefermentIngredientWeights = [:]
+        prefermentTotalPercent = nil
+        ingredientDisplayUnits = [:]
+        pendingPreferment = nil
+        pendingRemovedYeastName = nil
+        prefermentRemoved = false
+        tweakText = nil
+    }
+}
+
 struct CalculatorView: View {
     let recipe: any RecipeProtocol
+    @Bindable var session: RecipeBakeSession
+    let onEdit: (any RecipeProtocol) -> Void
+    let onCopy: (any RecipeProtocol) -> Void
+    let onShare: (any RecipeProtocol) -> Void
     @Environment(RecipeStore.self) var store
-    @Environment(CollectionAppearanceStore.self) var appearanceStore
     @Environment(\.colorScheme) var colorScheme
 
-    @State var mode: RecipeSessionMode = .recipe
-    @State var doughCount: Int?
-    @State var singleDoughWeight: Double?
-    @State var ingredientPercents: [Int: Double] = [:]
-    @State var extraIngredientAmounts: [Int: Double] = [:]
-    @State var ingredientTemps: [Int: Double] = [:]
-    @State var prefermentIngredientPercents: [Int: Double] = [:]
-    @State var ingredientWeights: [Int: Double] = [:]
-    @State var prefermentIngredientWeights: [Int: Double] = [:]
-    @State var prefermentTotalPercent: Double?
     @State var calculatedRecipe: (any CalculatedRecipeProtocol)?
     @State var calculationError: String?
     @State var actionError: String?
-    @State var activeRecipeName: String?
-    @State var activeRecipeCollection: String?
-    @State var showingEdit = false
-    @State var showingCopy = false
     @State var showingHistory = false
     @State var showingAddPreferment = false
     @State var showingRemovePrefermentConfirmation = false
-    /// Session-scoped preferment add/remove state, mirroring the other Adjust
-    /// tab overrides below - nothing here touches the stored recipe until
-    /// "Set as Default" applies it via `CalculatorOverrides`.
-    @State var pendingPreferment: Preferment?
-    @State var pendingRemovedYeastName: String?
-    @State var prefermentRemoved = false
-    @State var sharingRecipe: RecipeWrapper?
     @State var sharedBy: String? = nil
     @State var sharedNote: String? = nil
     @State var noteExpanded: Bool = true
-    @State var tweakText: String = ""
-    @State var noteText: String = ""
-    @State var lastSavedNoteText: String?
     @State var showingSetAsDefaultConfirmation = false
 
     /// Ingredients sit at the top of the Recipe-mode scroll. Once the bottom-most ingredient row
@@ -76,22 +98,8 @@ struct CalculatorView: View {
     let densityStore = IngredientDensityStore.shared
     let conversionStore = IngredientConversionStore.shared
 
-    /// Currently selected display unit per ingredient, keyed "preferment:<name>" / "dough:<name>".
-    /// Absent entries default to "grams"; tapping a convertible weight cycles through its units.
-    @State var ingredientDisplayUnits: [String: String] = [:]
-
-    /// The recipe as currently stored, looked up from `store.collections` so
-    /// edits made elsewhere (e.g. "Set as Default", or the recipe editor) are
-    /// reflected here once the store refreshes - the `recipe` passed at
-    /// navigation time is a snapshot and doesn't update on its own. Falls
-    /// back to that snapshot if the recipe can no longer be found (e.g. it
-    /// was just deleted).
     var currentRecipe: any RecipeProtocol {
-        let collection = activeRecipeCollection ?? recipe.collection
-        let name = activeRecipeName ?? recipe.name
-        return store.collections
-            .first { $0.name == collection }?
-            .recipes.first { $0.name == name } ?? recipe
+        session.currentRecipe(in: store, fallback: recipe)
     }
 
     var prefermentRecipe: PrefermentRecipe? { currentRecipe as? PrefermentRecipe }
@@ -99,16 +107,16 @@ struct CalculatorView: View {
     /// The preferment as it stands this session: the stored one, unless the
     /// user added or removed one via the Adjust tab without saving yet.
     var effectivePreferment: Preferment? {
-        if prefermentRemoved { return nil }
-        return pendingPreferment ?? preferment
+        if session.prefermentRemoved { return nil }
+        return session.pendingPreferment ?? preferment
     }
     var canAddPreferment: Bool {
         effectivePreferment == nil && PrefermentTool.hasFlourWaterYeast(currentRecipe)
     }
     var hasTemps: Bool { currentRecipe.containsVariableTemps() }
     var isWeightRecipe: Bool { currentRecipe.measurementMode == .weight }
-    var effectiveWeight: Double { singleDoughWeight ?? currentRecipe.defaultWeight }
-    var effectiveDoughCount: Int { max(doughCount ?? 1, 1) }
+    var effectiveWeight: Double { session.singleDoughWeight ?? currentRecipe.defaultWeight }
+    var effectiveDoughCount: Int { max(session.doughCount ?? 1, 1) }
     var totalWeight: Double { effectiveWeight * Double(effectiveDoughCount) }
     var hasAdditionalIngredients: Bool {
         currentRecipe.ingredients.contains { $0.extraAmount != nil }
@@ -148,8 +156,13 @@ struct CalculatorView: View {
 
     var combinedNoteText: String {
         let tweaks = tweakText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let notes = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let notes = session.noteText.trimmingCharacters(in: .whitespacesAndNewlines)
         return [tweaks, notes].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    var tweakText: String {
+        get { session.tweakText ?? overrideDiff ?? "" }
+        nonmutating set { session.tweakText = newValue }
     }
 
     var body: some View {
@@ -161,7 +174,7 @@ struct CalculatorView: View {
                     Color.clear.frame(height: calculatorTopChromeHeight)
                 }
                 .overlay(alignment: .bottom) {
-                    if mode == .recipe && calculatedRecipe != nil && ingredientsOffscreen {
+                    if session.mode == .recipe && calculatedRecipe != nil && ingredientsOffscreen {
                         ZStack(alignment: .bottom) {
                             if ingredientsExpanded {
                                 Color.black.opacity(0.001)
@@ -194,7 +207,7 @@ struct CalculatorView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {
-                        sharingRecipe = RecipeWrapper(recipe: currentRecipe)
+                        onShare(currentRecipe)
                     } label: {
                         Label("Share", systemImage: "square.and.arrow.up")
                     }
@@ -208,14 +221,14 @@ struct CalculatorView: View {
                     .accessibilityIdentifier("historyButton")
 
                     Button {
-                        showingCopy = true
+                        onCopy(currentRecipe)
                     } label: {
                         Label("Copy", systemImage: "plus.square.on.square")
                     }
                     .accessibilityIdentifier("calculatorCopyButton")
 
                     Button {
-                        showingEdit = true
+                        onEdit(currentRecipe)
                     } label: {
                         Label("Edit", systemImage: "pencil")
                     }
@@ -230,29 +243,11 @@ struct CalculatorView: View {
         .navigationDestination(isPresented: $showingHistory) {
             RecipeHistoryView(recipe: currentRecipe)
         }
-        .sheet(isPresented: $showingCopy, onDismiss: { store.refresh() }) {
-            CreateRecipeView(copyingRecipe: currentRecipe) { recipe in
-                store.pendingOpenIntent = PendingOpenRecipeRequest(recipeName: recipe.name, collection: recipe.collection)
-            }
-                .environment(store)
-                .environment(appearanceStore)
-        }
-        .sheet(isPresented: $showingEdit, onDismiss: { store.refresh() }) {
-            CreateRecipeView(editingRecipe: currentRecipe) { recipe in
-                handleRecipeEditSaved(recipe)
-            }
-                .environment(store)
-                .environment(appearanceStore)
-        }
-        .sheet(item: $sharingRecipe) { wrapper in
-            RecipeShareView(recipe: wrapper.recipe)
-                .environment(appearanceStore)
-        }
         .sheet(isPresented: $showingAddPreferment) {
             AddPrefermentView(recipe: currentRecipe) { preferment, removedYeastName in
-                pendingPreferment = preferment
-                pendingRemovedYeastName = removedYeastName
-                prefermentRemoved = false
+                session.pendingPreferment = preferment
+                session.pendingRemovedYeastName = removedYeastName
+                session.prefermentRemoved = false
                 resetPrefermentSessionOverrides()
             }
             .environment(store)
@@ -275,23 +270,22 @@ struct CalculatorView: View {
             store.recordOpened(recipe: currentRecipe)
             loadSharedNote()
             calculate()
-            tweakText = overrideDiff ?? ""
         }
-        .onChange(of: doughCount) { _, _ in calculate() }
-        .onChange(of: singleDoughWeight) { _, _ in calculateAndRefreshTweakText() }
-        .onChange(of: ingredientPercents) { _, _ in calculateAndRefreshTweakText() }
-        .onChange(of: extraIngredientAmounts) { _, _ in calculateAndRefreshTweakText() }
-        .onChange(of: ingredientTemps) { _, _ in calculateAndRefreshTweakText() }
-        .onChange(of: prefermentIngredientPercents) { _, _ in calculateAndRefreshTweakText() }
-        .onChange(of: ingredientWeights) { _, _ in calculateAndRefreshTweakText() }
-        .onChange(of: prefermentIngredientWeights) { _, _ in calculateAndRefreshTweakText() }
-        .onChange(of: prefermentTotalPercent) { _, _ in calculateAndRefreshTweakText() }
+        .onChange(of: session.doughCount) { _, _ in calculate() }
+        .onChange(of: session.singleDoughWeight) { _, _ in calculateAndRefreshTweakText() }
+        .onChange(of: session.ingredientPercents) { _, _ in calculateAndRefreshTweakText() }
+        .onChange(of: session.extraIngredientAmounts) { _, _ in calculateAndRefreshTweakText() }
+        .onChange(of: session.ingredientTemps) { _, _ in calculateAndRefreshTweakText() }
+        .onChange(of: session.prefermentIngredientPercents) { _, _ in calculateAndRefreshTweakText() }
+        .onChange(of: session.ingredientWeights) { _, _ in calculateAndRefreshTweakText() }
+        .onChange(of: session.prefermentIngredientWeights) { _, _ in calculateAndRefreshTweakText() }
+        .onChange(of: session.prefermentTotalPercent) { _, _ in calculateAndRefreshTweakText() }
         .onChange(of: ingredientsOffscreen) { _, offscreen in
             if !offscreen {
                 ingredientsExpanded = false
             }
         }
-        .onChange(of: mode) { _, newMode in
+        .onChange(of: session.mode) { _, newMode in
             if newMode != .recipe {
                 ingredientsExpanded = false
             }
@@ -299,11 +293,11 @@ struct CalculatorView: View {
     }
 
     var modePicker: some View {
-        Picker("Mode", selection: $mode) {
-            Text("Recipe")
+        Picker("Mode", selection: $session.mode) {
+            Text(RecipeSessionMode.recipe.title)
                 .tag(RecipeSessionMode.recipe)
                 .accessibilityIdentifier("recipeModeButton")
-            Text("Adjust")
+            Text(RecipeSessionMode.adjust.title)
                 .tag(RecipeSessionMode.adjust)
                 .accessibilityIdentifier("adjustModeButton")
         }
@@ -347,21 +341,28 @@ struct CalculatorView: View {
     var content: some View {
         ZStack {
             recipeContent
-                .opacity(mode == .recipe ? 1 : 0)
-                .allowsHitTesting(mode == .recipe)
-                .accessibilityHidden(mode != .recipe)
+                .opacity(session.mode == .recipe ? 1 : 0)
+                .allowsHitTesting(session.mode == .recipe)
+                .accessibilityHidden(session.mode != .recipe)
 
             adjustContent
-                .opacity(mode == .adjust ? 1 : 0)
-                .allowsHitTesting(mode == .adjust)
-                .accessibilityHidden(mode != .adjust)
+                .opacity(session.mode == .adjust ? 1 : 0)
+                .allowsHitTesting(session.mode == .adjust)
+                .accessibilityHidden(session.mode != .adjust)
         }
     }
 
 
 }
 
-enum RecipeSessionMode: String, CaseIterable {
-    case recipe = "Recipe"
-    case adjust = "Adjust"
+enum RecipeSessionMode: CaseIterable {
+    case recipe
+    case adjust
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .recipe: "Recipe"
+        case .adjust: LocalizedStringResource("Adjust", defaultValue: "Tweak")
+        }
+    }
 }

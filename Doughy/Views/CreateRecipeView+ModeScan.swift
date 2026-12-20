@@ -242,7 +242,7 @@ extension CreateRecipeView {
                     applyNameChoices()
                     applyUncertainIngredients()
                     navPath.append(.details)
-                    scheduleNextScanPrompt()
+                    scheduleConversionReview()
                 }
                 .disabled(!scanReviewReady)
                 .accessibilityIdentifier("scanReviewContinueButton")

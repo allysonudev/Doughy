@@ -25,12 +25,12 @@ enum ExtraIngredientConversion {
 
     /// The unknown-conversion prompt is for volume units, not count-based extras.
     static func canLearnGramConversion(for unit: String) -> Bool {
-        !isCountBasedUnit(unit)
+        !isCountBasedUnit(unit) && unit != Ingredient.unmeasuredExtraUnit
     }
 
     /// The optional convert-to-weight sheet should also skip count-based extras.
     static func canSuggestWeightConversion(for unit: String) -> Bool {
-        !isCountBasedUnit(unit)
+        canLearnGramConversion(for: unit)
     }
 
     /// Returns a suggested gram conversion for `name`/`amount`/`unit`, or `nil` if no

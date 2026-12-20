@@ -360,6 +360,9 @@ extension CreateRecipeView {
                     .onTapGesture { focusedTempRowID = ingredients[index].id }
                 }
                 .onDelete { ingredients.remove(atOffsets: $0) }
+                if !isPercent {
+                    additionalIngredientRows
+                }
                 Button { showingAddIngredientDialog = true } label: {
                     Label(String(localized: "action.add_ingredient", defaultValue: "Add Ingredient"), systemImage: "plus.circle")
                 }
@@ -384,7 +387,11 @@ extension CreateRecipeView {
                     Text("How is this ingredient measured?")
                 }
             } header: {
-                Text("Other Ingredients")
+                if isPercent {
+                    Text("Other Ingredients")
+                } else {
+                    Text("Ingredients")
+                }
             } footer: {
                 if containsPreferment {
                     let prefermentLabel = prefermentName.isEmpty ? "preferment" : prefermentName
@@ -393,41 +400,64 @@ extension CreateRecipeView {
                         prefermentLabel
                     ))
                 }
+                if !isPercent && hasUnmeasuredIngredients {
+                    unmeasuredIngredientsFooter
+                }
             }
 
-            if !extraIngredients.isEmpty {
+            if isPercent && !extraIngredients.isEmpty {
                 Section {
-                    ForEach(Array(extraIngredients.enumerated()), id: \.element.id) { index, extra in
-                        HStack {
-                            TextField("Ingredient Name", text: $extraIngredients[index].name)
-                                .autocorrectionDisabled()
-                                .accessibilityIdentifier("extraIngredientNameField_\(index)")
-                            Spacer()
-                            TextField("0", value: $extraIngredients[index].amount, format: .number)
-                                .multilineTextAlignment(.trailing)
-                                .keyboardType(.decimalPad)
-                                .frame(width: 50)
-                                .accessibilityIdentifier("extraIngredientAmountField_\(index)")
-                            Menu {
-                                ForEach(extraIngredientUnits, id: \.self) { unit in
-                                    Button(VolumeUnitFormatter.pickerLabel(unit: unit)) {
-                                        extraIngredients[index].unit = unit
-                                    }
-                                }
-                            } label: {
-                                Text(VolumeUnitFormatter.pickerLabel(unit: extra.unit))
-                            }
-                            .accessibilityIdentifier("extraIngredientUnitMenu_\(index)")
-                        }
-                    }
-                    .onDelete { extraIngredients.remove(atOffsets: $0) }
+                    additionalIngredientRows
                 } header: {
                     Text("Additional Ingredients")
                 } footer: {
-                    Text("These ingredients aren't converted to grams, so they're kept in their original units and scaled with the recipe.")
+                    if hasUnmeasuredIngredients {
+                        unmeasuredIngredientsFooter
+                    } else {
+                        Text("These ingredients aren't converted to grams, so they're kept in their original units and scaled with the recipe.")
+                    }
                 }
             }
         }
+    }
+
+    private var hasUnmeasuredIngredients: Bool {
+        extraIngredients.contains { $0.unit == Ingredient.unmeasuredExtraUnit }
+    }
+
+    private var unmeasuredIngredientsFooter: some View {
+        Text("Measured amounts scale with the recipe. Imported lines without a recognized measurement stay as written.")
+    }
+
+    private var additionalIngredientRows: some View {
+        ForEach(Array(extraIngredients.enumerated()), id: \.element.id) { index, extra in
+            HStack {
+                let isUnmeasured = extra.unit == Ingredient.unmeasuredExtraUnit
+                TextField("Ingredient Name", text: $extraIngredients[index].name,
+                          axis: isUnmeasured ? .vertical : .horizontal)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("extraIngredientNameField_\(index)")
+                if !isUnmeasured {
+                    Spacer()
+                    TextField("0", value: $extraIngredients[index].amount, format: .number)
+                        .multilineTextAlignment(.trailing)
+                        .keyboardType(.decimalPad)
+                        .frame(width: 50)
+                        .accessibilityIdentifier("extraIngredientAmountField_\(index)")
+                    Menu {
+                        ForEach(extraIngredientUnits, id: \.self) { unit in
+                            Button(VolumeUnitFormatter.pickerLabel(unit: unit)) {
+                                extraIngredients[index].unit = unit
+                            }
+                        }
+                    } label: {
+                        Text(VolumeUnitFormatter.pickerLabel(unit: extra.unit))
+                    }
+                    .accessibilityIdentifier("extraIngredientUnitMenu_\(index)")
+                }
+            }
+        }
+        .onDelete { extraIngredients.remove(atOffsets: $0) }
     }
 
     var ingredientsForm: some View {
@@ -457,9 +487,6 @@ extension CreateRecipeView {
                 .disabled(!ingredientsReady)
                 .accessibilityIdentifier("ingredientsNextButton")
             }
-        }
-        .sheet(item: $conversionSheetData) { data in
-            extraIngredientConversionSheet(for: data)
         }
         .keyboardDismissible()
     }

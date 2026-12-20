@@ -211,19 +211,26 @@ extension CreateRecipeView {
                 }
             }
 
-            Section("Other Ingredients") {
+            Section {
                 ForEach(containsPreferment ? combinedIngredients : ingredients.filter { !$0.name.isEmpty }, id: \.id) { ing in
                     LabeledContent(ing.name, value: isPercent
                         ? String(format: "%.4g%%", ing.value ?? 0)
                         : formatGrams(ing.value ?? 0))
                 }
+                if !isPercent {
+                    previewAdditionalIngredients
+                }
+            } header: {
+                if isPercent {
+                    Text("Other Ingredients")
+                } else {
+                    Text("Ingredients")
+                }
             }
 
-            if !extraIngredients.isEmpty {
+            if isPercent && !extraIngredients.isEmpty {
                 Section {
-                    ForEach(extraIngredients) { extra in
-                        LabeledContent(extra.name, value: VolumeUnitFormatter.localizedFormat(amount: extra.amount, unit: extra.unit))
-                    }
+                    previewAdditionalIngredients
                 } header: {
                     Text("Additional Ingredients")
                 } footer: {
@@ -334,6 +341,16 @@ extension CreateRecipeView {
                 }
             }
             #endif
+        }
+    }
+
+    private var previewAdditionalIngredients: some View {
+        ForEach(extraIngredients) { extra in
+            if extra.unit == Ingredient.unmeasuredExtraUnit {
+                Text(extra.name)
+            } else {
+                LabeledContent(extra.name, value: VolumeUnitFormatter.localizedFormat(amount: extra.amount, unit: extra.unit))
+            }
         }
     }
 
