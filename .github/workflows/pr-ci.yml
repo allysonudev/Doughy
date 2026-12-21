@@ -1,0 +1,43 @@
+name: iOS PR CI
+
+on:
+  pull_request:
+    branches:
+      - 'release/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-pr-ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: iOS build and unit tests
+    runs-on: xcode-27
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out the PR
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Build and run unit tests
+        run: |
+          xcodebuild test \
+            -project Doughy.xcodeproj \
+            -scheme 'Doughy Tests' \
+            -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=latest' \
+            -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/DoughyTests.xcresult" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-test-results
+          path: ${{ runner.temp }}/DoughyTests.xcresult
+          if-no-files-found: ignore
